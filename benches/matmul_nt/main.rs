@@ -18,34 +18,31 @@ mod workload;
 use std::time::Duration;
 
 use geppetto::bench::SampleBudget;
-use geppetto::tensor::{
+use geppetto::tensor::MatmulNtKernel;
+use geppetto::tensor::ops::mul::matmul_nt::{
     MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtNaive, MatMulNtNeonTiled,
-    MatMulNtPackedNeon, MatMulNtTiledFma, MatMulNtTiledUnfused, MatmulNtKernel, Shape,
+    MatMulNtPackedNeon, MatMulNtTiledFma, MatMulNtTiledUnfused,
 };
 
 use crate::common::{Collector, progress_bar, short_type_name};
 use crate::workload::Sampler;
 
-/// The matmul shapes one GPT-2 large layer stack issues, as logical
-/// `a [m, k] @ b [k, n]` pairs (the weight is stored transposed `[n, k]`
-/// per the nt convention). Decode rows (`m = 1`): qkv, attn-proj, mlp-up,
-/// mlp-down, unembed; then qkv and mlp-up again at a prefill tile
-/// (`m = 128`).
-const SHAPES: [(Shape, Shape); 7] = [
-    (Shape::new(1, 1280), Shape::new(1280, 3840)),
-    (Shape::new(1, 1280), Shape::new(1280, 1280)),
-    (Shape::new(1, 1280), Shape::new(1280, 5120)),
-    (Shape::new(1, 5120), Shape::new(5120, 1280)),
-    (Shape::new(1, 1280), Shape::new(1280, 50257)),
-    (Shape::new(128, 1280), Shape::new(1280, 3840)),
-    (Shape::new(128, 1280), Shape::new(1280, 5120)),
+/// The `(m, k, n)` matmuls one GPT-2 large layer stack issues: decode rows (`m = 1`) for qkv, attn-proj, mlp-up, mlp-down, unembed, then qkv and mlp-up at a prefill tile.
+const SHAPES: [(usize, usize, usize); 7] = [
+    (1, 1280, 3840),
+    (1, 1280, 1280),
+    (1, 1280, 5120),
+    (1, 5120, 1280),
+    (1, 1280, 50257),
+    (128, 1280, 3840),
+    (128, 1280, 5120),
 ];
 
+/// Enough samples for a stable median, capped so the vocab-sized shapes keep the run in tens of seconds.
+const BUDGET: SampleBudget = SampleBudget::new(Duration::from_millis(250), 5, 200);
+
 fn main() {
-    // enough samples for a stable median, capped so the vocab-sized shapes
-    // keep the whole run in tens of seconds
-    let budget = SampleBudget::new(Duration::from_millis(250), 5, 200);
-    let mut collector = Collector::new(budget);
+    let mut collector = Collector::default();
     run_bench::<MatMulNtNaive>(&mut collector, &SHAPES);
     run_bench::<MatMulNtAutoVecUnfused<8>>(&mut collector, &SHAPES);
     run_bench::<MatMulNtAutoVecUnfused<16>>(&mut collector, &SHAPES);
@@ -82,16 +79,19 @@ fn main() {
 /// Benchmarks `K` over every shape pair, labelled with the last segment of
 /// the type's path. Cells are built one at a time inside the loop -- the
 /// vocab-sized weights are too large to hold all at once.
-fn run_bench<K: MatmulNtKernel + Default>(collector: &mut Collector, shapes: &[(Shape, Shape)]) {
+fn run_bench<K: MatmulNtKernel + Default>(
+    collector: &mut Collector,
+    shapes: &[(usize, usize, usize)],
+) {
     let kernel = K::default();
     let name = short_type_name(std::any::type_name::<K>());
     let bar = progress_bar(&name, shapes.len());
-    for &(a, b) in shapes {
-        let label = format!("{a} @ {b}");
+    for &(m, k, n) in shapes {
+        let label = format!("[{m}, {k}] @ [{k}, {n}]");
         bar.set_message(label.clone());
-        let sampler = Sampler::new(&kernel, a, b);
-        let samples = sampler.compute_samples(collector.budget());
-        let flops = (2 * a.rows() * a.cols() * b.cols()) as f64;
+        let sampler = Sampler::new(&kernel, m, k, n);
+        let samples = sampler.compute_samples(BUDGET);
+        let flops = (2 * m * k * n) as f64;
         collector.record(&name, label, flops, &samples);
         bar.inc(1);
     }

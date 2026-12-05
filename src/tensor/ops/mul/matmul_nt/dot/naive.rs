@@ -31,12 +31,12 @@ pub type MatMulNtNaive = MatMulNtDot<DotProductNaive>;
 /// Writes `[m, n]` into `out`, fully overwriting it:
 /// `out[i, j] = dot(a row i, b row j)`, i.e. `a @ b^T`, which is ggml's
 /// `mul_mat(b, a)`. Note this is not the textbook `A @ B`: for that, see
-/// [`matmul_nn`].
+/// [`matmul_nn_causal`].
 ///
 /// The raw-view driver attention's Q@K^T score matmul calls directly; in
 /// hotpath reports it shows under the family driver's label.
 ///
-/// [`matmul_nn`]: crate::tensor::matmul_nn()
+/// [`matmul_nn_causal`]: crate::tensor::matmul_nn_causal()
 pub fn matmul_nt(a: TensorView, b: TensorView, out: TensorViewMut) {
     matmul_nt_dot::<DotProductNaive>(a, b, out);
 }

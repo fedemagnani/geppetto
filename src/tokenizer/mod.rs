@@ -12,11 +12,11 @@ mod pretokenizer;
 mod vocab;
 
 #[cfg(test)]
-mod test;
+mod tests;
 
 pub use error::TokenizerError;
-pub use pretokenizer::{GPT2_SPLIT_PATTERN, Pretokenizer};
-pub use vocab::{ByteCharBmap, TextTokenIdBmap, Vocab};
+pub use pretokenizer::Pretokenizer;
+pub use vocab::Vocab;
 
 use crate::gguf::GgufFile;
 

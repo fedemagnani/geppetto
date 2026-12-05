@@ -2,9 +2,9 @@ use crate::gguf::GgufError;
 use crate::tensor::{DType, Shape};
 
 /// Mirrors `GGML_MAX_DIMS`.
-pub const MAX_DIMS: usize = 4;
+pub(crate) const MAX_DIMS: usize = 4;
 /// Mirrors `GGML_MAX_NAME`; names must be strictly shorter.
-pub const MAX_NAME_LEN: usize = 64;
+pub(crate) const MAX_NAME_LEN: usize = 64;
 
 /// One entry of the tensor table. Fields are validated by the reader; the
 /// type id is kept raw so files containing not-yet-supported (e.g. quantized)
@@ -59,16 +59,12 @@ impl TensorInfo {
             })
     }
 
-    /// Size of the tensor data in bytes. `None` when the type is unsupported,
-    /// the row length is not a whole number of blocks, or the size overflows;
-    /// the reader rejects the latter two at parse time.
+    /// Size of the tensor data in bytes. `None` when the type is unsupported
+    /// or the size overflows; the reader rejects the latter at parse time.
     pub fn nbytes(&self) -> Option<u64> {
         let dtype = self.dtype()?;
-        let n_rows = self.dims.iter().skip(1).product::<u64>();
-        let row = dtype
-            .row_byte_size(usize::try_from(self.dims.first().copied().unwrap_or(1)).ok()?)
-            .ok()?;
-        u64::try_from(row).ok()?.checked_mul(n_rows)
+        let type_size = dtype.type_size() as u64;
+        self.n_elements().checked_mul(type_size)
     }
 
     /// A GGUF tensor's `[rows, cols]` in `Tensor` terms: `dims[0]` is the contiguous

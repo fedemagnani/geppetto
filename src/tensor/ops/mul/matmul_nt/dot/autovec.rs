@@ -8,14 +8,9 @@
 
 use std::marker::PhantomData;
 
+use super::super::FLOATS_IN_VECTOR;
 use super::{DotProduct, MatMulNtDot};
 use crate::tensor::ops::mul_add::{Fma, MulAdd, Unfused};
-
-/// Bytes of one aarch64 NEON vector register: 128 bits wide.
-const BYTES_IN_VECTOR_REGISTER: usize = 128 / 8;
-
-/// f32 lanes one vector register holds.
-const FLOATS_IN_REGISTER: usize = BYTES_IN_VECTOR_REGISTER / size_of::<f32>();
 
 /// Independent accumulator vectors kept in flight -- the latency-hiding
 /// depth, not an op count (total FMAs are fixed by `k`). While one chain's
@@ -27,7 +22,7 @@ const FLOATS_IN_REGISTER: usize = BYTES_IN_VECTOR_REGISTER / size_of::<f32>();
 const ACC_VECTORS: usize = 4;
 
 /// The default lane count: every accumulator vector full, no more.
-const DEFAULT_LANES: usize = FLOATS_IN_REGISTER * ACC_VECTORS;
+const DEFAULT_LANES: usize = FLOATS_IN_VECTOR * ACC_VECTORS;
 
 /// The [`NaiveDotProduct`] with its serial dependency chain broken:
 /// `LANES` independent partial sums via the strategy `A`, combined at the
@@ -38,7 +33,7 @@ const DEFAULT_LANES: usize = FLOATS_IN_REGISTER * ACC_VECTORS;
 ///
 /// `LANES` must be a const generic: accumulators only stay in SIMD
 /// registers when the lane loop has a compile-time trip count. The default
-/// is `FLOATS_IN_REGISTER x ACC_VECTORS`, both machine-derived;
+/// is `FLOATS_IN_VECTOR x ACC_VECTORS`, both machine-derived;
 /// other widths are one turbofish away for the bench to sweep.
 ///
 /// [`NaiveDotProduct`]: super::NaiveDotProduct

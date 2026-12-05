@@ -3,39 +3,30 @@
 
 use crate::gguf::{ArrayValue, MAGIC, MetadataTable, Value};
 
-pub struct FixtureTensor {
-    pub name: String,
-    pub dims: Vec<u64>,
-    pub type_id: u32,
-    pub data: Vec<u8>,
+struct FixtureTensor {
+    name: String,
+    dims: Vec<u64>,
+    type_id: u32,
+    data: Vec<u8>,
     /// Overrides the computed sequential offset, to craft malformed layouts.
-    pub offset_override: Option<u64>,
+    offset_override: Option<u64>,
 }
 
+const SUPPORTED_VERSION: u32 = 3;
+
 pub struct FixtureBuilder {
-    version: u32,
     alignment: Option<u32>,
     kvs: Vec<(String, Value)>,
-    /// Serialized verbatim after `kvs`, counted in `n_kv`; lets tests craft
-    /// entries the typed API refuses to build (e.g. nested arrays).
-    raw_kvs: Vec<Vec<u8>>,
     tensors: Vec<FixtureTensor>,
 }
 
 impl FixtureBuilder {
     pub fn new() -> FixtureBuilder {
         FixtureBuilder {
-            version: 3,
             alignment: None,
             kvs: Vec::new(),
-            raw_kvs: Vec::new(),
             tensors: Vec::new(),
         }
-    }
-
-    pub fn version(mut self, version: u32) -> Self {
-        self.version = version;
-        self
     }
 
     /// Emits a `general.alignment` key; also used to compute tensor offsets.
@@ -46,11 +37,6 @@ impl FixtureBuilder {
 
     pub fn kv(mut self, key: &str, value: Value) -> Self {
         self.kvs.push((key.into(), value));
-        self
-    }
-
-    pub fn raw_kv(mut self, bytes: Vec<u8>) -> Self {
-        self.raw_kvs.push(bytes);
         self
     }
 
@@ -94,9 +80,9 @@ impl FixtureBuilder {
         );
         let mut out = Vec::new();
         out.extend_from_slice(&MAGIC);
-        w_u32(&mut out, self.version);
+        w_u32(&mut out, SUPPORTED_VERSION);
         w_u64(&mut out, self.tensors.len() as u64);
-        let n_kv = self.kvs.len() + self.raw_kvs.len() + usize::from(self.alignment.is_some());
+        let n_kv = self.kvs.len() + usize::from(self.alignment.is_some());
         w_u64(&mut out, n_kv as u64);
 
         if let Some(a) = self.alignment {
@@ -107,9 +93,6 @@ impl FixtureBuilder {
         for (key, value) in &self.kvs {
             w_string(&mut out, key);
             w_value(&mut out, value);
-        }
-        for raw in &self.raw_kvs {
-            out.extend_from_slice(raw);
         }
 
         // sequential offsets, each tensor padded to the alignment
@@ -122,15 +105,15 @@ impl FixtureBuilder {
             }
             w_u32(&mut out, t.type_id);
             w_u64(&mut out, t.offset_override.unwrap_or(offset));
-            offset += (t.data.len() as u64).div_ceil(alignment) * alignment;
+            offset += (t.data.len() as u64).next_multiple_of(alignment);
         }
 
         if !self.tensors.is_empty() {
-            let data_start = (out.len() as u64).div_ceil(alignment) * alignment;
+            let data_start = (out.len() as u64).next_multiple_of(alignment);
             out.resize(data_start as usize, 0);
             for t in &self.tensors {
                 out.extend_from_slice(&t.data);
-                let padded = (out.len() as u64).div_ceil(alignment) * alignment;
+                let padded = (out.len() as u64).next_multiple_of(alignment);
                 out.resize(padded as usize, 0);
             }
         }
@@ -138,21 +121,21 @@ impl FixtureBuilder {
     }
 }
 
-pub fn w_u32(out: &mut Vec<u8>, v: u32) {
+fn w_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-pub fn w_u64(out: &mut Vec<u8>, v: u64) {
+fn w_u64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-pub fn w_string(out: &mut Vec<u8>, s: &str) {
+fn w_string(out: &mut Vec<u8>, s: &str) {
     w_u64(out, s.len() as u64);
     out.extend_from_slice(s.as_bytes());
 }
 
 fn w_value(out: &mut Vec<u8>, value: &Value) {
-    w_u32(out, value.value_type().id());
+    w_u32(out, value.value_type() as u32);
     match value {
         Value::U8(v) => out.push(*v),
         Value::I8(v) => out.push(*v as u8),
@@ -167,7 +150,7 @@ fn w_value(out: &mut Vec<u8>, value: &Value) {
         Value::I64(v) => out.extend_from_slice(&v.to_le_bytes()),
         Value::F64(v) => out.extend_from_slice(&v.to_le_bytes()),
         Value::Array(arr) => {
-            w_u32(out, arr.elem_type().id());
+            w_u32(out, arr.elem_type() as u32);
             w_u64(out, arr.len() as u64);
             match arr {
                 ArrayValue::U8(v) => out.extend_from_slice(v),

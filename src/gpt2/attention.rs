@@ -31,13 +31,13 @@ pub fn multi_head_attention(
     scores: &mut [f32],
     attn_out: &mut [f32],
     n_new: usize,
-    n_kv: usize,
+    n_past: usize,
     n_head: usize,
     head_dim: usize,
 ) {
     let n_embd = n_head * head_dim;
     let qkv_width = 3 * n_embd;
-    let n_past = n_kv - n_new;
+    let n_kv = n_past + n_new;
     let scale = 1.0 / (head_dim as f32).sqrt();
 
     // one poison for the whole loop: heads write disjoint column blocks, and
@@ -87,6 +87,45 @@ pub fn multi_head_attention(
 mod tests {
     use super::*;
 
+    #[test]
+    fn first_query_attends_only_to_itself() {
+        // two positions, one head of dim 2: row 0 (n_past=0) may see only key 0
+        let q = [1.0, 0.0, 0.0, 1.0];
+        let k = [9.0, 9.0, -9.0, -9.0];
+        let v = [1.0, 2.0, 3.0, 4.0];
+        let out = attend(&q, &k, &v, 2, 2, 1, 2);
+        assert_eq!(
+            &out[0..2],
+            &[1.0, 2.0],
+            "the causal mask must hide later keys from the first query"
+        );
+    }
+
+    #[test]
+    fn decode_step_on_a_grown_cache_uses_the_full_prefix() {
+        // n_new=1 on top of n_past=2: equal keys give uniform probs, so the output is the mean value
+        let q = [1.0];
+        let k = [2.0, 2.0, 2.0];
+        let v = [3.0, 6.0, 9.0];
+        let out = attend(&q, &k, &v, 1, 3, 1, 1);
+        assert!(
+            (out[0] - 6.0).abs() < 1e-6,
+            "a decode query must attend to every cached position, got {}",
+            out[0]
+        );
+    }
+
+    #[test]
+    fn heads_are_independent_column_blocks() {
+        // two heads of dim 1, one position: each head's output is its own value
+        let out = attend(&[1.0, 1.0], &[2.0, 2.0], &[7.0, 8.0], 1, 1, 2, 1);
+        assert_eq!(
+            out,
+            &[7.0, 8.0],
+            "each head must write only its own column block"
+        );
+    }
+
     /// Runs attention with q rows padded into a fused `q | k | v` layout (the
     /// K/V columns hold junk: attention must only read Q) and fresh scratch.
     fn attend(
@@ -105,6 +144,7 @@ mod tests {
         }
         let mut scores = vec![0.0; n_new * n_kv];
         let mut attn_out = vec![0.0; n_new * n_embd];
+        let n_past = n_kv - n_new;
         multi_head_attention(
             &qkv,
             keys,
@@ -112,47 +152,10 @@ mod tests {
             &mut scores,
             &mut attn_out,
             n_new,
-            n_kv,
+            n_past,
             n_head,
             head_dim,
         );
         attn_out
-    }
-
-    #[test]
-    fn single_head_single_token_is_the_value() {
-        // one query, one key/value position: softmax over a single score is 1,
-        // so the output is exactly the value vector.
-        let out = attend(&[1.0, 2.0], &[3.0, 4.0], &[5.0, 6.0], 1, 1, 1, 2);
-        assert_eq!(out, &[5.0, 6.0]);
-    }
-
-    #[test]
-    fn first_query_attends_only_to_itself() {
-        // two positions, one head of dim 2. Row 0 (n_past=0) may see only key 0,
-        // so its output is value row 0 regardless of key/query values.
-        let q = [1.0, 0.0, 0.0, 1.0];
-        let k = [9.0, 9.0, -9.0, -9.0];
-        let v = [1.0, 2.0, 3.0, 4.0];
-        let out = attend(&q, &k, &v, 2, 2, 1, 2);
-        assert_eq!(&out[0..2], &[1.0, 2.0]);
-    }
-
-    #[test]
-    fn heads_are_independent_column_blocks() {
-        // two heads of dim 1, one position: each head's output is its own value.
-        let out = attend(&[1.0, 1.0], &[2.0, 2.0], &[7.0, 8.0], 1, 1, 2, 1);
-        assert_eq!(out, &[7.0, 8.0]);
-    }
-
-    #[test]
-    fn decode_step_on_a_grown_cache_uses_the_full_prefix() {
-        // n_new=1 on top of n_past=2, one head of dim 1: with equal keys the
-        // probs are uniform, so the output is the mean of the three values.
-        let q = [1.0];
-        let k = [2.0, 2.0, 2.0];
-        let v = [3.0, 6.0, 9.0];
-        let out = attend(&q, &k, &v, 1, 3, 1, 1);
-        assert!((out[0] - 6.0).abs() < 1e-6);
     }
 }

@@ -17,9 +17,9 @@
 
 use std::marker::PhantomData;
 
-use super::{DotProduct, DotProductAutoVec};
+use super::{DotProduct, DotProductAutoVec, assert_matmul_nt_shapes};
 use crate::tensor::ops::mul_add::{Fma, MulAdd, Unfused};
-use crate::tensor::{MatmulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
+use crate::tensor::{MatmulNtKernel, TensorView, TensorViewMut, WeightTensor};
 
 /// The row-tiled kernel: `out[i, j..j+ROWS] = tile(a row i, b rows j..)`,
 /// raw weights (identity pack), zero scratch. `ROWS` is the reuse factor
@@ -77,20 +77,8 @@ fn matmul_nt_tiled<A: MulAdd, const ROWS: usize, const LANES: usize>(
     b: TensorView,
     mut out: TensorViewMut,
 ) {
-    let (m, k, n) = (a.rows(), a.cols(), b.rows());
-    assert_eq!(
-        k,
-        b.cols(),
-        "matmul_nt: contracted dim mismatch, {} vs {}",
-        a.shape(),
-        b.shape(),
-    );
-    assert_eq!(
-        out.shape(),
-        Shape::new(m, n),
-        "matmul_nt: out must be [{m}, {n}], got {}",
-        out.shape(),
-    );
+    assert_matmul_nt_shapes(a.shape(), b.shape(), out.shape());
+    let (m, n) = (a.rows(), b.rows());
 
     let n_tiled = n / ROWS * ROWS;
     for i in 0..m {

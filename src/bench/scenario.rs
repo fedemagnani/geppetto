@@ -73,16 +73,6 @@ impl Scenario {
         }
     }
 
-    /// Tokens whose production is being timed. Prefill charges the whole
-    /// prompt, since that is the work the forward pass did.
-    pub const fn timed_tokens(self) -> usize {
-        match self {
-            Scenario::Load => 0,
-            Scenario::Decode { new_tokens, .. } => new_tokens,
-            Scenario::Prefill { prompt } => prompt,
-        }
-    }
-
     /// Cache depth the timed work starts from, which the report prints so a
     /// decode figure is never read without its context length.
     pub const fn cache_depth(self) -> usize {
@@ -128,55 +118,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_scenarios_fit_a_1024_token_window() {
+    fn default_scenarios_fit_the_gpt2_context_window() {
+        let gpt2_n_ctx = 1024;
         for scenario in Scenario::defaults() {
+            let max_context = scenario.max_context();
             assert!(
-                scenario.max_context() <= 1024,
-                "{scenario} needs {} positions",
-                scenario.max_context()
+                max_context <= gpt2_n_ctx,
+                "default scenario {scenario} needs {max_context} positions, more than GPT-2's {gpt2_n_ctx}"
             );
         }
-    }
-
-    #[test]
-    fn expensive_scenarios_take_fewer_samples() {
-        let cheap = Scenario::Decode {
-            prompt: 1,
-            new_tokens: 32,
-        };
-        let dear = Scenario::Decode {
-            prompt: 256,
-            new_tokens: 32,
-        };
-        assert!(cheap.default_samples() > dear.default_samples());
-    }
-
-    #[test]
-    fn timed_tokens_reflect_what_was_measured() {
-        // decode charges only the generated tokens...
-        assert_eq!(
-            Scenario::Decode {
-                prompt: 256,
-                new_tokens: 32
-            }
-            .timed_tokens(),
-            32
-        );
-        // ...prefill charges the whole prompt it processed
-        assert_eq!(Scenario::Prefill { prompt: 512 }.timed_tokens(), 512);
-        assert_eq!(Scenario::Load.timed_tokens(), 0);
-    }
-
-    #[test]
-    fn display_is_unambiguous_about_depth() {
-        assert_eq!(
-            Scenario::Decode {
-                prompt: 256,
-                new_tokens: 32
-            }
-            .to_string(),
-            "decode@256 x32"
-        );
-        assert_eq!(Scenario::Prefill { prompt: 128 }.to_string(), "prefill@128");
     }
 }

@@ -22,9 +22,13 @@ fn main() -> ExitCode {
         }
     };
 
+    let alignment = file
+        .metadata()
+        .alignment()
+        .expect("parsing already rejected an invalid alignment");
     println!("{path}");
     println!("  version:   {}", file.version());
-    println!("  alignment: {}", file.alignment());
+    println!("  alignment: {alignment}");
     println!("  kv pairs:  {}", file.metadata().len());
     println!("  tensors:   {}", file.tensors().len());
 
@@ -54,25 +58,27 @@ fn main() -> ExitCode {
 }
 
 fn fmt_value(value: &Value) -> String {
-    match value {
-        Value::U8(v) => format!("[u8] {v}"),
-        Value::I8(v) => format!("[i8] {v}"),
-        Value::U16(v) => format!("[u16] {v}"),
-        Value::I16(v) => format!("[i16] {v}"),
-        Value::U32(v) => format!("[u32] {v}"),
-        Value::I32(v) => format!("[i32] {v}"),
-        Value::F32(v) => format!("[f32] {v}"),
-        Value::Bool(v) => format!("[bool] {v}"),
-        Value::String(v) => format!("[string] {}", fmt_str(v)),
-        Value::U64(v) => format!("[u64] {v}"),
-        Value::I64(v) => format!("[i64] {v}"),
-        Value::F64(v) => format!("[f64] {v}"),
+    let value_type = value.value_type();
+    let payload = match value {
+        Value::U8(v) => v.to_string(),
+        Value::I8(v) => v.to_string(),
+        Value::U16(v) => v.to_string(),
+        Value::I16(v) => v.to_string(),
+        Value::U32(v) => v.to_string(),
+        Value::I32(v) => v.to_string(),
+        Value::F32(v) => v.to_string(),
+        Value::Bool(v) => v.to_string(),
+        Value::String(v) => fmt_str(v),
+        Value::U64(v) => v.to_string(),
+        Value::I64(v) => v.to_string(),
+        Value::F64(v) => v.to_string(),
         Value::Array(arr) => {
             let head = fmt_array_head(arr, 4);
             let tail = if arr.len() > 4 { ", ..." } else { "" };
-            format!("[{} x {}] [{head}{tail}]", arr.elem_type(), arr.len())
+            return format!("[{} x {}] [{head}{tail}]", arr.elem_type(), arr.len());
         }
-    }
+    };
+    format!("[{value_type}] {payload}")
 }
 
 fn fmt_array_head(arr: &ArrayValue, n: usize) -> String {

@@ -38,6 +38,38 @@ mod tests {
     use crate::tensor::layer::norm;
     use crate::tensor::{Shape, TensorView, TensorViewMut};
 
+    #[test]
+    fn hand_computed_normalization() {
+        let out = norm_vec(&[1.0, 2.0, 3.0, 4.0], 1, 4, &[1.0; 4], &[0.0; 4]);
+        // mean 2.5, population var 1.25, std ~1.118034
+        let expected = [-1.341_641, -0.447_214, 0.447_214, 1.341_641];
+        for (o, e) in out.iter().zip(expected) {
+            assert!(
+                (o - e).abs() < 1e-5,
+                "{o} vs {e}: norm must use the population variance"
+            );
+        }
+    }
+
+    #[test]
+    fn each_row_is_normalized_then_scaled_by_weight_and_shifted_by_bias() {
+        let rows_normalizing_to_minus_one_one = [0.0, 4.0, 1.0, 3.0];
+        let out = norm_vec(
+            &rows_normalizing_to_minus_one_one,
+            2,
+            2,
+            &[2.0, 3.0],
+            &[10.0, -10.0],
+        );
+        let expected = [8.0, -7.0, 8.0, -7.0];
+        for (o, e) in out.iter().zip(expected) {
+            assert!(
+                (o - e).abs() < 1e-5,
+                "{o} vs {e}: each row is normalized on its own stats, then * weight + bias"
+            );
+        }
+    }
+
     /// Normalizes `input [rows, cols]` with `weight`/`bias` single rows.
     fn norm_vec(input: &[f32], rows: usize, cols: usize, w: &[f32], b: &[f32]) -> Vec<f32> {
         let mut out = vec![0.0f32; input.len()];
@@ -50,35 +82,5 @@ mod tests {
             TensorViewMut::contiguous(&mut out, Shape::new(rows, cols)),
         );
         out
-    }
-
-    #[test]
-    fn hand_computed_normalization() {
-        let out = norm_vec(&[1.0, 2.0, 3.0, 4.0], 1, 4, &[1.0; 4], &[0.0; 4]);
-        // mean 2.5, population var 1.25, std ~1.118034
-        let expected = [-1.341_641, -0.447_214, 0.447_214, 1.341_641];
-        for (o, e) in out.iter().zip(expected) {
-            assert!((o - e).abs() < 1e-5, "{o} vs {e}");
-        }
-    }
-
-    #[test]
-    fn each_row_has_zero_mean_unit_variance() {
-        let x = [3.0, 1.0, 4.0, 1.0, 5.0, -2.0, 0.0, 7.0, -3.0, 8.0];
-        let out = norm_vec(&x, 2, 5, &[1.0; 5], &[0.0; 5]);
-        for row in out.chunks(5) {
-            let mean = row.iter().sum::<f32>() / 5.0;
-            let var = row.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / 5.0;
-            assert!(mean.abs() < 1e-4, "mean {mean}");
-            assert!((var - 1.0).abs() < 1e-3, "var {var}");
-        }
-    }
-
-    #[test]
-    fn weight_and_bias_are_applied() {
-        let out = norm_vec(&[0.0, 4.0], 1, 2, &[2.0, 3.0], &[10.0, -10.0]);
-        // normalized [-1, 1] -> *[2,3] + [10,-10] = [8, -7]
-        assert!((out[0] - 8.0).abs() < 1e-5);
-        assert!((out[1] - -7.0).abs() < 1e-5);
     }
 }

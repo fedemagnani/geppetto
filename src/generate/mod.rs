@@ -9,23 +9,23 @@ mod error;
 mod stream;
 
 #[cfg(test)]
-mod test;
+mod tests;
 
 pub use error::GenerateError;
 pub use stream::Utf8Stream;
 
 use crate::gpt2::{Gpt2Model, Gpt2State};
 use crate::sampling::Sampler;
-use crate::tensor::{MatMulNtPackedNeon, MatmulNtKernel};
+use crate::tensor::MatmulNtKernel;
+use crate::tensor::ops::mul::matmul_nt::MatMulNtPackedNeon;
 use crate::tokenizer::TokenId;
 
 /// Drives one sequence: owns its inference state and sampler, and forwards
 /// the prompt on the first step and a single token on each step after.
-/// Generic over the model's matmul kernel, defaulting to the model's
-/// default.
-pub struct Generator<'a, K: MatmulNtKernel = MatMulNtPackedNeon> {
+/// Generic over the sampling strategy and the model's matmul kernel.
+pub struct Generator<'a, S: Sampler, K: MatmulNtKernel = MatMulNtPackedNeon> {
     model: &'a Gpt2Model<K>,
-    sampler: Sampler,
+    sampler: S,
     state: Gpt2State,
     config: GenerationConfig,
     /// Tokens to feed on the next step: the whole prompt first, then the token
@@ -35,7 +35,7 @@ pub struct Generator<'a, K: MatmulNtKernel = MatMulNtPackedNeon> {
     stop: Option<StopReason>,
 }
 
-impl<'a, K: MatmulNtKernel> Generator<'a, K> {
+impl<'a, S: Sampler, K: MatmulNtKernel> Generator<'a, S, K> {
     /// Runs to completion, collecting every emitted token.
     pub fn generate_all(&mut self) -> Result<Vec<TokenId>, GenerateError> {
         let mut tokens = Vec::new();
@@ -79,10 +79,10 @@ impl<'a, K: MatmulNtKernel> Generator<'a, K> {
 
     pub fn new(
         model: &'a Gpt2Model<K>,
-        sampler: Sampler,
+        sampler: S,
         config: GenerationConfig,
         prompt: &[TokenId],
-    ) -> Result<Generator<'a, K>, GenerateError> {
+    ) -> Result<Generator<'a, S, K>, GenerateError> {
         if prompt.is_empty() {
             return Err(GenerateError::EmptyPrompt);
         }

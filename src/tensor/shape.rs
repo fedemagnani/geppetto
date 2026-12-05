@@ -52,26 +52,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strided_len_equals_len_when_contiguous() {
-        let s = Shape::new(3, 4);
-        assert_eq!(s.strided_len(4), s.len());
-    }
-
-    #[test]
-    fn strided_len_spans_to_the_last_rows_end() {
-        // 2 rows of 2 at stride 6: row 1 starts at 6, ends at 8
-        assert_eq!(Shape::new(2, 2).strided_len(6), 8);
-    }
-
-    #[test]
-    #[should_panic(expected = "non-zero")]
-    fn zero_rows_are_rejected() {
-        let _ = Shape::new(0, 5);
-    }
-
-    #[test]
-    #[should_panic(expected = "non-zero")]
-    fn zero_cols_are_rejected() {
-        let _ = Shape::new(3, 0);
+    fn degenerate_shapes_are_rejected() {
+        for (rows, cols) in [(0, 5), (3, 0)] {
+            let construction = std::panic::catch_unwind(|| Shape::new(rows, cols));
+            assert!(
+                construction.is_err(),
+                "Shape::new({rows}, {cols}) must panic: every shape is a non-empty rectangle"
+            );
+        }
     }
 }

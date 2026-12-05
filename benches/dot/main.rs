@@ -18,7 +18,9 @@ mod workload;
 use std::time::Duration;
 
 use geppetto::bench::SampleBudget;
-use geppetto::tensor::{DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductNaive};
+use geppetto::tensor::ops::mul::matmul_nt::{
+    DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductNaive,
+};
 
 use crate::common::{Collector, progress_bar, short_type_name};
 use crate::workload::{DOTS_PER_CALL, Sampler};
@@ -28,11 +30,11 @@ use crate::workload::{DOTS_PER_CALL, Sampler};
 /// -- coprime to every lane count, so the tail path is never idle.
 const LENGTHS: [usize; 4] = [64, 1280, 1283, 5120];
 
+/// Enough samples for a stable median, capped so the run stays in seconds with every lane width enrolled.
+const BUDGET: SampleBudget = SampleBudget::new(Duration::from_millis(250), 5, 200);
+
 fn main() {
-    // enough samples for a stable median, capped so the run stays in
-    // seconds even with every lane width enrolled
-    let budget = SampleBudget::new(Duration::from_millis(250), 5, 200);
-    let mut collector = Collector::new(budget);
+    let mut collector = Collector::default();
     run_bench::<DotProductNaive>(&mut collector, &LENGTHS);
     run_bench::<DotAutoVecUnfused<8>>(&mut collector, &LENGTHS);
     run_bench::<DotAutoVecUnfused<16>>(&mut collector, &LENGTHS);
@@ -54,7 +56,7 @@ fn run_bench<D: DotProduct>(collector: &mut Collector, lengths: &[usize]) {
         let label = format!("k = {len}");
         bar.set_message(label.clone());
         let sampler = Sampler::<D>::new(len);
-        let samples = sampler.compute_samples(collector.budget());
+        let samples = sampler.compute_samples(BUDGET);
         let flops = (2 * len * DOTS_PER_CALL) as f64;
         collector.record(&name, label, flops, &samples);
         bar.inc(1);

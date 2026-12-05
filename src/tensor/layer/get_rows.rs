@@ -24,6 +24,24 @@ mod tests {
     use crate::tensor::layer::get_rows;
     use crate::tensor::{Shape, TensorView, TensorViewMut};
 
+    #[test]
+    fn selects_and_reorders_rows() {
+        let table = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let out = gather(&table, 3, 2, &[2, 0, 2]);
+        assert_eq!(
+            out,
+            &[4.0, 5.0, 0.0, 1.0, 4.0, 5.0],
+            "out row i must be table row ids[i]"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn out_of_range_id_panics() {
+        let table = [1.0, 2.0, 3.0, 4.0];
+        let _ = gather(&table, 2, 2, &[2]);
+    }
+
     fn gather(table: &[f32], rows: usize, cols: usize, ids: &[u32]) -> Vec<f32> {
         let mut out = vec![0.0f32; ids.len() * cols];
         get_rows(
@@ -32,19 +50,5 @@ mod tests {
             TensorViewMut::contiguous(&mut out, Shape::new(ids.len(), cols)),
         );
         out
-    }
-
-    #[test]
-    fn selects_and_reorders_rows() {
-        let table = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
-        let out = gather(&table, 3, 2, &[2, 0, 2]);
-        assert_eq!(out, &[4.0, 5.0, 0.0, 1.0, 4.0, 5.0]);
-    }
-
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn out_of_range_id_panics() {
-        let table = [1.0, 2.0, 3.0, 4.0];
-        let _ = gather(&table, 2, 2, &[2]);
     }
 }

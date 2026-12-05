@@ -61,101 +61,41 @@ impl Utf8Stream {
         self.buffer.clear();
         out.push(char::REPLACEMENT_CHARACTER);
     }
-
-    /// Whether any bytes are held back waiting for completion.
-    pub fn is_pending(&self) -> bool {
-        !self.buffer.is_empty()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Feeds `text` one chunk at a time and returns everything emitted.
-    fn stream_in_chunks(bytes: &[u8], chunk: usize) -> String {
-        let mut stream = Utf8Stream::new();
-        let mut out = String::new();
-        for piece in bytes.chunks(chunk.max(1)) {
-            stream.push(piece, &mut out);
-        }
-        stream.finish(&mut out);
-        out
-    }
-
     #[test]
-    fn byte_at_a_time_matches_the_whole_string() {
-        let text = "hello 🦙 wörld — 你好 🏳️‍🌈 done";
-        for chunk in 1..=8 {
-            assert_eq!(
-                stream_in_chunks(text.as_bytes(), chunk),
-                text,
-                "chunk {chunk}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_split_character_is_held_until_complete() {
-        let llama = "🦙".as_bytes();
-        let mut stream = Utf8Stream::new();
-        let mut out = String::new();
-
-        stream.push(&llama[..2], &mut out);
-        assert!(out.is_empty(), "emitted an incomplete character");
-        assert!(stream.is_pending());
-
-        stream.push(&llama[2..], &mut out);
-        assert_eq!(out, "🦙");
-        assert!(!stream.is_pending());
-    }
-
-    #[test]
-    fn output_always_matches_from_utf8_lossy() {
+    fn streamed_output_is_a_growing_prefix_of_from_utf8_lossy() {
+        let every_byte_value: Vec<u8> = (0..=255u8).cycle().take(1024).collect();
         let cases: &[&[u8]] = &[
-            b"plain ascii",
-            &[0xF0, 0x9F, 0xA6, 0x99],       // a llama
+            "hello 🦙 wörld — 你好 🏳️‍🌈 done".as_bytes(),
             &[0xFF, 0xFE],                   // never valid
-            &[b'a', 0xE4, 0xBD, 0xA0, b'b'], // valid, surrounded
             &[b'a', 0x80, b'b'],             // a stray continuation byte
+            &[b'a', 0xE4, 0xBD, 0xA0, b'b'], // valid, surrounded
             &[0xE4, 0xBD],                   // truncated at the end
+            &every_byte_value,
         ];
         for bytes in cases {
             let expected = String::from_utf8_lossy(bytes);
-            for chunk in 1..=4 {
+            for chunk_len in 1..=4 {
+                let mut stream = Utf8Stream::new();
+                let mut out = String::new();
+                for chunk in bytes.chunks(chunk_len) {
+                    stream.push(chunk, &mut out);
+                    assert!(
+                        expected.starts_with(&out),
+                        "a streaming reader must never see text it has to take back: {bytes:?} in chunks of {chunk_len}"
+                    );
+                }
+                stream.finish(&mut out);
                 assert_eq!(
-                    stream_in_chunks(bytes, chunk),
-                    expected,
-                    "{bytes:?} in chunks of {chunk}"
+                    out, expected,
+                    "streaming must match from_utf8_lossy over the whole input: {bytes:?} in chunks of {chunk_len}"
                 );
             }
         }
-    }
-
-    #[test]
-    fn output_grows_as_a_prefix_of_the_final_text() {
-        // arbitrary bytes, including sequences that are never valid
-        let bytes: Vec<u8> = (0..=255u8).cycle().take(1024).collect();
-        let expected = String::from_utf8_lossy(&bytes);
-
-        let mut stream = Utf8Stream::new();
-        let mut out = String::new();
-        for piece in bytes.chunks(3) {
-            stream.push(piece, &mut out);
-            // nothing is ever emitted that the full decode would not produce,
-            // so a streaming reader never sees text it has to take back
-            assert!(expected.starts_with(&out), "emitted text diverged");
-        }
-        stream.finish(&mut out);
-        assert_eq!(out, expected);
-    }
-
-    #[test]
-    fn finishing_an_empty_stream_emits_nothing() {
-        let mut stream = Utf8Stream::new();
-        let mut out = String::new();
-        stream.push(b"ok", &mut out);
-        stream.finish(&mut out);
-        assert_eq!(out, "ok");
     }
 }

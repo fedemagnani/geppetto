@@ -1,12 +1,9 @@
 use crate::gguf::ValueType;
-use crate::tensor::TensorError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GgufError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error(transparent)]
-    Tensor(#[from] TensorError),
     #[error("unexpected end of file: need {wanted} bytes at offset {offset}")]
     UnexpectedEof { offset: usize, wanted: usize },
     #[error("invalid magic {0:?}, expected \"GGUF\"")]
@@ -58,15 +55,5 @@ pub enum GgufError {
         key: String,
         expected: &'static str,
         found: ValueType,
-    },
-    #[error(
-        "tensor '{name}' has shape [{got_rows}, {got_cols}], expected [{want_rows}, {want_cols}]"
-    )]
-    ShapeMismatch {
-        name: String,
-        got_rows: usize,
-        got_cols: usize,
-        want_rows: usize,
-        want_cols: usize,
     },
 }

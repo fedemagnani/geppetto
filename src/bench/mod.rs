@@ -15,9 +15,6 @@ mod scenario;
 mod stats;
 mod timed;
 
-#[cfg(test)]
-mod test;
-
 pub use calibrate::SampleBudget;
 pub use env::{Environment, peak_rss_bytes};
 pub use report::Report;

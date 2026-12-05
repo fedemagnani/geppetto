@@ -1,59 +1,21 @@
 /// Metadata value type identifiers, as encoded in the file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::FromRepr)]
 #[strum(serialize_all = "lowercase")]
+#[repr(u32)]
 pub enum ValueType {
-    U8,
-    I8,
-    U16,
-    I16,
-    U32,
-    I32,
-    F32,
-    Bool,
-    String,
-    Array,
-    U64,
-    I64,
-    F64,
-}
-
-impl ValueType {
-    pub const fn from_id(id: u32) -> Option<ValueType> {
-        Some(match id {
-            0 => ValueType::U8,
-            1 => ValueType::I8,
-            2 => ValueType::U16,
-            3 => ValueType::I16,
-            4 => ValueType::U32,
-            5 => ValueType::I32,
-            6 => ValueType::F32,
-            7 => ValueType::Bool,
-            8 => ValueType::String,
-            9 => ValueType::Array,
-            10 => ValueType::U64,
-            11 => ValueType::I64,
-            12 => ValueType::F64,
-            _ => return None,
-        })
-    }
-
-    pub const fn id(self) -> u32 {
-        match self {
-            ValueType::U8 => 0,
-            ValueType::I8 => 1,
-            ValueType::U16 => 2,
-            ValueType::I16 => 3,
-            ValueType::U32 => 4,
-            ValueType::I32 => 5,
-            ValueType::F32 => 6,
-            ValueType::Bool => 7,
-            ValueType::String => 8,
-            ValueType::Array => 9,
-            ValueType::U64 => 10,
-            ValueType::I64 => 11,
-            ValueType::F64 => 12,
-        }
-    }
+    U8 = 0,
+    I8 = 1,
+    U16 = 2,
+    I16 = 3,
+    U32 = 4,
+    I32 = 5,
+    F32 = 6,
+    Bool = 7,
+    String = 8,
+    Array = 9,
+    U64 = 10,
+    I64 = 11,
+    F64 = 12,
 }
 
 /// A single metadata value.

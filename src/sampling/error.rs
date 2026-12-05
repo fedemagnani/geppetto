@@ -4,7 +4,7 @@ pub enum SamplingError {
     EmptyLogits,
     #[error("logit at index {index} is NaN")]
     NaNLogit { index: usize },
-    #[error("temperature {0} is NaN")]
+    #[error("temperature {0} is not positive")]
     InvalidTemperature(f32),
     #[error("top_p {0} is not in [0, 1]")]
     InvalidTopP(f32),

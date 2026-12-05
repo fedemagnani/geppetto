@@ -9,7 +9,7 @@ mod activation;
 mod dtype;
 mod error;
 pub mod layer;
-mod ops;
+pub mod ops;
 mod shape;
 mod view;
 mod weight;
@@ -19,15 +19,11 @@ mod weight;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
 
-pub use activation::{gelu, softmax, softmax_causal};
+pub use activation::{gelu, softmax_causal};
 pub use dtype::DType;
 pub use error::TensorError;
-pub use ops::{
-    DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductAutoVec, DotProductNaive, Fma,
-    MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtNaive, MatMulNtNeonTiled,
-    MatMulNtPackedNeon, MatMulNtTiled, MatMulNtTiledFma, MatMulNtTiledUnfused, MatmulNtKernel,
-    PackedPanels, Unfused, add, matmul_nn, matmul_nn_causal, matmul_nt,
-};
+pub use ops::mul::matmul_nt::{MatmulNtKernel, matmul_nt};
+pub use ops::{add, matmul_nn_causal};
 pub use shape::Shape;
 pub use view::{TensorView, TensorViewMut};
 pub use weight::WeightTensor;

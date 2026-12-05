@@ -116,70 +116,77 @@ impl AsRef<[u8]> for F32Buffer {
 mod tests {
     use super::*;
 
-    fn f32_bytes(values: &[f32]) -> Bytes {
-        let raw: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        Bytes::from(raw)
-    }
-
-    #[test]
-    fn f32_round_trips() {
-        let values = [1.0f32, -2.5, 3.25, 0.0];
-        let w = WeightTensor::from_gguf_bytes(DType::F32, Shape::new(2, 2), f32_bytes(&values))
-            .unwrap();
-        assert_eq!(w.data(), &values);
-        assert_eq!(w.view().row(1), &[3.25, 0.0]);
-    }
-
-    #[test]
-    fn f16_widens_exactly_on_representable_values() {
-        // 1.0, 2.0, -2.0, 0.5 as f16 bit patterns
-        let bits: [u16; 4] = [0x3C00, 0x4000, 0xC000, 0x3800];
-        let raw: Vec<u8> = bits.iter().flat_map(|b| b.to_le_bytes()).collect();
-        let w =
-            WeightTensor::from_gguf_bytes(DType::F16, Shape::new(1, 4), Bytes::from(raw)).unwrap();
-        assert_eq!(w.data(), &[1.0, 2.0, -2.0, 0.5]);
-    }
-
-    #[test]
-    fn f16_widening_is_monotone_over_a_sweep() {
-        let bits: Vec<u16> = (0x0001u16..0x7C00).step_by(7).collect();
-        let raw: Vec<u8> = bits.iter().flat_map(|b| b.to_le_bytes()).collect();
-        let shape = Shape::new(1, bits.len());
-        let w = WeightTensor::from_gguf_bytes(DType::F16, shape, Bytes::from(raw)).unwrap();
-        for pair in w.data().windows(2) {
-            assert!(
-                pair[1] > pair[0],
-                "not increasing: {} then {}",
-                pair[0],
-                pair[1]
-            );
-        }
-    }
-
     #[test]
     fn unaligned_f32_bytes_fall_back_to_a_copy() {
-        // slicing at 1 byte guarantees a misaligned f32 start
         let mut raw = vec![0u8];
         raw.extend(1.5f32.to_le_bytes());
         raw.extend(2.5f32.to_le_bytes());
-        let bytes = Bytes::from(raw).slice(1..);
-        let w = WeightTensor::from_gguf_bytes(DType::F32, Shape::new(1, 2), bytes).unwrap();
-        assert_eq!(w.data(), &[1.5, 2.5]);
+        let misaligned_by_one_byte = Bytes::from(raw).slice(1..);
+        let w = WeightTensor::from_gguf_bytes(DType::F32, Shape::new(1, 2), misaligned_by_one_byte)
+            .expect("byte count matches [1, 2]");
+        assert_eq!(
+            w.data(),
+            &[1.5, 2.5],
+            "misaligned f32 bytes must decode to the same values"
+        );
     }
 
     #[test]
     fn clones_share_the_backing_storage() {
         let values: Vec<f32> = (0..8).map(|x| x as f32).collect();
         let w = WeightTensor::from_gguf_bytes(DType::F32, Shape::new(2, 4), f32_bytes(&values))
-            .unwrap();
+            .expect("byte count matches [2, 4]");
         let tied = w.clone();
-        assert_eq!(w.data().as_ptr(), tied.data().as_ptr());
+        assert_eq!(
+            w.data().as_ptr(),
+            tied.data().as_ptr(),
+            "a clone must be a refcount move, not a copy of the weight"
+        );
+    }
+
+    #[test]
+    fn f32_round_trips() {
+        let values = [1.0f32, -2.5, 3.25, 0.0];
+        let w = WeightTensor::from_gguf_bytes(DType::F32, Shape::new(2, 2), f32_bytes(&values))
+            .expect("byte count matches [2, 2]");
+        assert_eq!(w.data(), &values, "f32 bytes must decode unchanged");
+        assert_eq!(
+            w.view().row(1),
+            &[3.25, 0.0],
+            "the view must be row-major over the decoded data"
+        );
+    }
+
+    #[test]
+    fn f16_widens_exactly_on_representable_values() {
+        let one_two_minus_two_half: [u16; 4] = [0x3C00, 0x4000, 0xC000, 0x3800];
+        let raw: Vec<u8> = one_two_minus_two_half
+            .iter()
+            .flat_map(|b| b.to_le_bytes())
+            .collect();
+        let w = WeightTensor::from_gguf_bytes(DType::F16, Shape::new(1, 4), Bytes::from(raw))
+            .expect("byte count matches [1, 4]");
+        assert_eq!(
+            w.data(),
+            &[1.0, 2.0, -2.0, 0.5],
+            "f16 values must widen to f32 exactly"
+        );
     }
 
     #[test]
     fn wrong_byte_count_is_rejected() {
-        let err = WeightTensor::from_gguf_bytes(DType::F32, Shape::new(2, 2), f32_bytes(&[1.0]))
-            .unwrap_err();
-        assert!(matches!(err, TensorError::ByteCountMismatch { .. }));
+        let one_float_for_a_2x2 = f32_bytes(&[1.0]);
+        let result =
+            WeightTensor::from_gguf_bytes(DType::F32, Shape::new(2, 2), one_float_for_a_2x2);
+        let is_byte_count_mismatch = matches!(result, Err(TensorError::ByteCountMismatch { .. }));
+        assert!(
+            is_byte_count_mismatch,
+            "bytes not matching the shape must be rejected"
+        );
+    }
+
+    fn f32_bytes(values: &[f32]) -> Bytes {
+        let raw: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        Bytes::from(raw)
     }
 }

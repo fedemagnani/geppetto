@@ -11,10 +11,6 @@ impl MetadataTable {
     pub const ALIGNMENT_KEY: &'static str = "general.alignment";
     pub const DEFAULT_ALIGNMENT: u64 = 32;
 
-    pub fn new() -> MetadataTable {
-        MetadataTable::default()
-    }
-
     pub fn with_capacity(n: usize) -> MetadataTable {
         MetadataTable(Table::with_capacity(n))
     }
@@ -56,7 +52,7 @@ impl MetadataTable {
             });
         };
         let alignment = u64::from(alignment);
-        if alignment == 0 || !alignment.is_power_of_two() {
+        if !alignment.is_power_of_two() {
             return Err(GgufError::InvalidAlignment(alignment));
         }
         Ok(alignment)

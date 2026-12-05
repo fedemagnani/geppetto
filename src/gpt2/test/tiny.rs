@@ -2,11 +2,20 @@
 //! GGUF bytes via the epoch-1 fixture writer. This exercises the whole
 //! load-from-GGUF path end to end without shipping a real model.
 
-use crate::gguf::Value;
 use crate::gguf::test::fixtures::FixtureBuilder;
+use crate::gguf::{GgufFile, Value};
+use crate::gpt2::Gpt2Model;
 use crate::tensor::test::Rng;
 
 const F32_TYPE_ID: u32 = 0;
+
+/// Loads the small tiny model through the full GGUF path.
+pub fn load_tiny_model(include_output: bool) -> Gpt2Model {
+    let data = TinyModelData::generate(TinyConfig::small(), 0xC0FFEE);
+    let bytes = data.to_gguf(include_output);
+    let file = GgufFile::from_bytes(bytes).expect("tiny gguf parses");
+    Gpt2Model::from_gguf(&file).expect("tiny gguf loads")
+}
 
 #[derive(Clone, Copy)]
 pub struct TinyConfig {
@@ -94,6 +103,12 @@ impl TinyModelData {
             output_norm_b,
             layers,
         }
+    }
+
+    /// Drops every transformer block, keeping the metadata that still declares them.
+    pub fn without_blocks(mut self) -> TinyModelData {
+        self.layers.clear();
+        self
     }
 
     /// Serializes to GGUF bytes. When `include_output` the file carries an

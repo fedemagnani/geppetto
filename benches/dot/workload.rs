@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::marker::PhantomData;
 
 use geppetto::bench::{SampleBudget, Samples, TimedCall};
-use geppetto::tensor::DotProduct;
+use geppetto::tensor::ops::mul::matmul_nt::DotProduct;
 use geppetto::tensor::test::Rng;
 
 /// Dots one timed call performs. A single dot at GPT-2 lengths is tens of
@@ -47,12 +47,9 @@ impl<D: DotProduct> Sampler<D> {
         black_box(sum);
     }
 
-    /// The budget's calibration call doubles as the warmup, then the
-    /// sampling loop.
+    /// Samples the call under `budget`, consuming the workload.
     pub fn compute_samples(self, budget: SampleBudget) -> Samples {
         let mut timed = TimedCall::new(|| self.call());
-        let iters = timed.num_iterations(budget);
-        let times = (0..iters).map(|_| timed.measure().as_secs_f64()).collect();
-        Samples::new(times)
+        timed.sample(budget)
     }
 }

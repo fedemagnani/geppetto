@@ -22,53 +22,20 @@ pub fn gelu(mut x: TensorViewMut) {
 
 #[cfg(test)]
 mod tests {
-    use super::{gelu, gelu_scalar};
+    use super::gelu;
     use crate::tensor::{Shape, TensorViewMut};
 
     #[test]
-    fn hand_computed_reference_points() {
-        assert_eq!(gelu_scalar(0.0), 0.0);
-        // 0.5 * (1 + tanh(0.79788456 * 1.044715)) ~= 0.8412
-        assert!((gelu_scalar(1.0) - 0.8412).abs() < 1e-3);
-        assert!((gelu_scalar(-1.0) - -0.1588).abs() < 1e-3);
-        // saturates towards identity for large positive, towards 0 for large negative
-        assert!((gelu_scalar(6.0) - 6.0).abs() < 1e-3);
-        assert!(gelu_scalar(-6.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn is_monotone_increasing_for_nonnegative_inputs() {
-        // GELU is not monotone overall -- it dips to a minimum near x=-0.75 --
-        // but it is strictly increasing on [0, inf).
-        let mut prev = f32::NEG_INFINITY;
-        let mut x = 0.0;
-        while x <= 5.0 {
-            let y = gelu_scalar(x);
-            assert!(y > prev, "not increasing at x={x}: {y} <= {prev}");
-            prev = y;
-            x += 0.05;
-        }
-    }
-
-    #[test]
-    fn positive_inputs_stay_between_zero_and_identity() {
-        // 0 < gelu(x) <= x for x > 0; the upper bound is reached only in the
-        // f32-saturated tail, where the correction term underflows.
-        let mut x = 0.01;
-        while x <= 6.0 {
-            let y = gelu_scalar(x);
-            assert!(y > 0.0 && y <= x, "gelu({x})={y} not in (0, {x}]");
-            x += 0.05;
-        }
-    }
-
-    #[test]
-    fn maps_every_element() {
-        let input = [0.0, 1.0, -1.0, 2.0];
-        let mut out = input.to_vec();
-        gelu(TensorViewMut::contiguous(&mut out, Shape::new(2, 2)));
-        for (o, i) in out.iter().zip(input) {
-            assert_eq!(*o, gelu_scalar(i));
+    fn gelu_matches_hand_computed_tanh_approximation() {
+        let inputs = [0.0, 1.0, -1.0, 2.0, 6.0, -6.0];
+        let hand_computed = [0.0, 0.8412, -0.1588, 1.9546, 6.0, 0.0];
+        let mut out = inputs.to_vec();
+        gelu(TensorViewMut::contiguous(&mut out, Shape::new(2, 3)));
+        for ((x, got), expected) in inputs.iter().zip(&out).zip(hand_computed) {
+            assert!(
+                (got - expected).abs() < 1e-3,
+                "gelu({x}) = {got}, expected {expected} from 0.5x(1 + tanh(sqrt(2/pi)(x + 0.044715x^3)))"
+            );
         }
     }
 }

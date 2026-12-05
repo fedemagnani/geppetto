@@ -6,14 +6,13 @@ use crate::bench::{CORPUS, Samples, Scenario};
 use crate::generate::{GenerateError, GenerationConfig, Generator};
 use crate::gguf::{GgufError, GgufFile};
 use crate::gpt2::{Gpt2Model, ModelError};
-use crate::sampling::Sampler;
+use crate::sampling::Greedy;
 use crate::tokenizer::{TokenId, Tokenizer, TokenizerError};
 
 /// Loads the model once and runs scenarios against it.
 pub struct Harness {
     model_path: PathBuf,
     model: Gpt2Model,
-    tokenizer: Tokenizer,
     /// Token ids of the corpus, cycled to build prompts of any length.
     corpus_tokens: Vec<TokenId>,
 }
@@ -31,7 +30,7 @@ impl Harness {
         let n_ctx = self.model.hparams().n_ctx;
         if scenario.max_context() > n_ctx {
             return Err(BenchError::ContextTooSmall {
-                scenario: scenario.to_string(),
+                scenario,
                 needed: scenario.max_context(),
                 n_ctx,
             });
@@ -66,7 +65,7 @@ impl Harness {
     /// Times opening the file and building the model. Reported as a duration;
     /// there are no tokens to charge it against.
     fn measure_load(&self) -> Result<Measurement, BenchError> {
-        let before = AllocStats::now();
+        let allocs_before = AllocStats::now();
         let started = Instant::now();
         let file = GgufFile::open(&self.model_path)?;
         let model = Gpt2Model::from_gguf(&file)?;
@@ -79,7 +78,7 @@ impl Harness {
             elapsed,
             tokens: 0,
             forward_calls: 0,
-            allocs: AllocStats::now().since(before),
+            allocs: AllocStats::since_snapshot(allocs_before),
         })
     }
 
@@ -98,12 +97,12 @@ impl Harness {
             // measurement from the one requested
             eos: None,
         };
-        let mut generator = Generator::new(&self.model, Sampler::greedy(), config, &prompt)?;
+        let mut generator = Generator::new(&self.model, Greedy, config, &prompt)?;
 
         // untimed: this call carries the whole prompt forward
         generator.next_token()?;
 
-        let before = AllocStats::now();
+        let allocs_before = AllocStats::now();
         let started = Instant::now();
         let mut produced = 0;
         for _ in 0..new_tokens {
@@ -113,16 +112,13 @@ impl Harness {
             produced += 1;
         }
         let elapsed = started.elapsed();
-        let allocs = AllocStats::now().since(before);
+        let allocs = AllocStats::since_snapshot(allocs_before);
 
         if produced == 0 {
-            return Err(BenchError::NoTokens(
-                Scenario::Decode {
-                    prompt: prompt_len,
-                    new_tokens,
-                }
-                .to_string(),
-            ));
+            return Err(BenchError::NoTokens(Scenario::Decode {
+                prompt: prompt_len,
+                new_tokens,
+            }));
         }
         Ok(Measurement {
             elapsed,
@@ -141,18 +137,18 @@ impl Harness {
             max_new_tokens: 1,
             eos: None,
         };
-        let mut generator = Generator::new(&self.model, Sampler::greedy(), config, &prompt)?;
+        let mut generator = Generator::new(&self.model, Greedy, config, &prompt)?;
 
-        let before = AllocStats::now();
+        let allocs_before = AllocStats::now();
         let started = Instant::now();
         let token = generator.next_token()?;
         let elapsed = started.elapsed();
-        let allocs = AllocStats::now().since(before);
+        let allocs = AllocStats::since_snapshot(allocs_before);
 
         if token.is_none() {
-            return Err(BenchError::NoTokens(
-                Scenario::Prefill { prompt: prompt_len }.to_string(),
-            ));
+            return Err(BenchError::NoTokens(Scenario::Prefill {
+                prompt: prompt_len,
+            }));
         }
         Ok(Measurement {
             elapsed,
@@ -174,17 +170,8 @@ impl Harness {
         Ok(Harness {
             model_path: model_path.to_path_buf(),
             model,
-            tokenizer,
             corpus_tokens,
         })
-    }
-
-    pub fn model(&self) -> &Gpt2Model {
-        &self.model
-    }
-
-    pub fn tokenizer(&self) -> &Tokenizer {
-        &self.tokenizer
     }
 
     /// A prompt of exactly `n` tokens, by cycling the corpus.
@@ -207,30 +194,26 @@ pub struct Measurement {
     /// token at a 128-token prompt and ~2 at 512, which says nothing about
     /// the code.
     pub forward_calls: usize,
-    pub allocs: AllocStats,
+    /// `None` when the counting allocator is not installed.
+    pub allocs: Option<AllocStats>,
 }
 
 impl Measurement {
     pub fn tokens_per_second(&self) -> f64 {
         let seconds = self.elapsed.as_secs_f64();
-        if seconds <= 0.0 {
-            return 0.0;
-        }
         self.tokens as f64 / seconds
     }
 
-    pub fn allocs_per_forward(&self) -> f64 {
-        if self.forward_calls == 0 {
-            return 0.0;
-        }
-        self.allocs.count as f64 / self.forward_calls as f64
+    pub fn allocs_per_forward(&self) -> Option<f64> {
+        let allocs = self.allocs?;
+        let per_forward = allocs.count as f64 / self.forward_calls as f64;
+        Some(per_forward)
     }
 
-    pub fn bytes_per_forward(&self) -> f64 {
-        if self.forward_calls == 0 {
-            return 0.0;
-        }
-        self.allocs.bytes as f64 / self.forward_calls as f64
+    pub fn bytes_per_forward(&self) -> Option<f64> {
+        let allocs = self.allocs?;
+        let per_forward = allocs.bytes as f64 / self.forward_calls as f64;
+        Some(per_forward)
     }
 }
 
@@ -239,7 +222,7 @@ impl Measurement {
 pub struct ScenarioResult {
     pub scenario: Scenario,
     pub measurements: Vec<Measurement>,
-    peak_rss_bytes: u64,
+    peak_rss_bytes: Option<u64>,
 }
 
 impl ScenarioResult {
@@ -271,40 +254,34 @@ impl ScenarioResult {
         Samples::new(
             self.measurements
                 .iter()
-                .map(|m| {
-                    if m.tokens == 0 {
-                        0.0
-                    } else {
-                        m.elapsed.as_secs_f64() * 1000.0 / m.tokens as f64
-                    }
-                })
+                .map(|m| m.elapsed.as_secs_f64() * 1000.0 / m.tokens as f64)
                 .collect(),
         )
     }
 
     /// Allocations per forward pass. Comparable across decode and prefill,
     /// unlike a per-token figure.
-    pub fn allocs_per_forward(&self) -> Samples {
-        Samples::new(
-            self.measurements
-                .iter()
-                .map(Measurement::allocs_per_forward)
-                .collect(),
-        )
+    pub fn allocs_per_forward(&self) -> Option<Samples> {
+        let per_forward: Option<Vec<f64>> = self
+            .measurements
+            .iter()
+            .map(Measurement::allocs_per_forward)
+            .collect();
+        per_forward.map(Samples::new)
     }
 
-    pub fn bytes_per_forward(&self) -> Samples {
-        Samples::new(
-            self.measurements
-                .iter()
-                .map(Measurement::bytes_per_forward)
-                .collect(),
-        )
+    pub fn bytes_per_forward(&self) -> Option<Samples> {
+        let per_forward: Option<Vec<f64>> = self
+            .measurements
+            .iter()
+            .map(Measurement::bytes_per_forward)
+            .collect();
+        per_forward.map(Samples::new)
     }
 
     /// Process peak RSS once this scenario finished. Monotonic, so the jump
     /// from the previous scenario is what this one cost.
-    pub const fn peak_rss_bytes(&self) -> u64 {
+    pub const fn peak_rss_bytes(&self) -> Option<u64> {
         self.peak_rss_bytes
     }
 }
@@ -321,10 +298,10 @@ pub enum BenchError {
     Generate(#[from] GenerateError),
     #[error("scenario {scenario} needs {needed} context positions, model has {n_ctx}")]
     ContextTooSmall {
-        scenario: String,
+        scenario: Scenario,
         needed: usize,
         n_ctx: usize,
     },
     #[error("scenario {0} produced no tokens, so there is nothing to time")]
-    NoTokens(String),
+    NoTokens(Scenario),
 }

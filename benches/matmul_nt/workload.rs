@@ -2,10 +2,9 @@
 
 use std::hint::black_box;
 
-use bytes::Bytes;
 use geppetto::bench::{SampleBudget, Samples, TimedCall};
-use geppetto::tensor::test::Rng;
-use geppetto::tensor::{DType, MatmulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
+use geppetto::tensor::test::{Rng, weight_tensor};
+use geppetto::tensor::{MatmulNtKernel, Shape, TensorView, TensorViewMut};
 
 /// One kernel x shape cell: synthetic operands built once, buffers reused
 /// across every timed call. The RNG is a construction detail -- each cell
@@ -22,11 +21,8 @@ pub struct Sampler<'k, K: MatmulNtKernel> {
 }
 
 impl<'k, K: MatmulNtKernel> Sampler<'k, K> {
-    /// `a` and `b` are the logical `[m, k] @ [k, n]` operands; the weight
-    /// tensor is built `[n, k]`, transposed at rest per the nt convention.
-    pub fn new(kernel: &'k K, a: Shape, b: Shape) -> Sampler<'k, K> {
-        assert_eq!(a.cols(), b.rows(), "contracted dim mismatch: {a} vs {b}",);
-        let (m, k, n) = (a.rows(), a.cols(), b.cols());
+    /// Builds `[m, k]` activations and an `[n, k]` weight, transposed at rest per the nt convention.
+    pub fn new(kernel: &'k K, m: usize, k: usize, n: usize) -> Sampler<'k, K> {
         let mut rng = Rng::new(0xBE7C4);
         let input = rng.vec(m * k, 1.0);
         let weight = rng.vec(n * k, 1.0);
@@ -35,7 +31,7 @@ impl<'k, K: MatmulNtKernel> Sampler<'k, K> {
         let out_buf = vec![0.0f32; m * n];
         Sampler {
             kernel,
-            a,
+            a: Shape::new(m, k),
             out: Shape::new(m, n),
             input,
             packed,
@@ -55,21 +51,9 @@ impl<'k, K: MatmulNtKernel> Sampler<'k, K> {
         black_box(&self.out_buf);
     }
 
-    /// The budget's calibration call doubles as the warmup, then the
-    /// sampling loop. Consumes the workload: its buffers are cold after
-    /// this.
+    /// Samples the call under `budget`, consuming the workload.
     pub fn compute_samples(mut self, budget: SampleBudget) -> Samples {
         let mut timed = TimedCall::new(|| self.call());
-        let iters = timed.num_iterations(budget);
-        let times = (0..iters).map(|_| timed.measure().as_secs_f64()).collect();
-        Samples::new(times)
+        timed.sample(budget)
     }
-}
-
-/// An `[n, k]` weight from raw values, the way the model hands one to
-/// [`MatmulNtKernel::pack`].
-fn weight_tensor(values: &[f32], n: usize, k: usize) -> WeightTensor {
-    let raw: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let bytes = Bytes::from(raw);
-    WeightTensor::from_gguf_bytes(DType::F32, Shape::new(n, k), bytes).unwrap()
 }

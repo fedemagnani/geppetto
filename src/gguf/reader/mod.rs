@@ -1,17 +1,14 @@
 mod tables;
 
-pub use tables::{MetadataTable, TensorTable};
+pub use tables::{DuplicateKey, MetadataTable, Table};
 
 use std::path::Path;
 
 use bytes::Bytes;
 
-use crate::{
-    gguf::{
-        ArrayValue, GgufError, MAGIC, MAX_ARRAY_ELEMENTS, MAX_DIMS, MAX_NAME_LEN, TensorInfo,
-        Value, ValueType,
-    },
-    tensor::WeightTensor,
+use crate::gguf::{
+    ArrayValue, GgufError, MAGIC, MAX_ARRAY_ELEMENTS, MAX_DIMS, MAX_NAME_LEN, TensorInfo, Value,
+    ValueType,
 };
 
 /// A parsed GGUF file. Metadata and tensor infos are read eagerly; tensor
@@ -19,9 +16,8 @@ use crate::{
 pub struct GgufFile {
     data: Bytes,
     version: u32,
-    alignment: u64,
     metadata: MetadataTable,
-    tensors: TensorTable,
+    tensors: Table<TensorInfo>,
     /// Absolute offset of the data section.
     data_offset: usize,
 }
@@ -81,7 +77,7 @@ impl GgufFile {
         // Populates the tensor table, checking the layout as it goes
         let capacity = usize::try_from(n_tensors).unwrap_or(0).min(1 << 13);
         // n_tensors is untrusted like n_kv; large models stay in the thousands
-        let mut tensors = TensorTable::with_capacity(capacity);
+        let mut tensors = Table::with_capacity(capacity);
         // running end of the data layout; None once a size is uncomputable
         let mut end: Option<u64> = Some(0);
         for _ in 0..n_tensors {
@@ -89,11 +85,14 @@ impl GgufFile {
             if let Some(expected) = end {
                 end = tensor_info.end_offset(expected, alignment)?;
             }
-            tensors.insert(tensor_info)?;
+            let name = tensor_info.name.clone();
+            tensors
+                .insert(name, tensor_info)
+                .map_err(|DuplicateKey(name)| GgufError::DuplicateTensor(name))?;
         }
 
         let data_offset = if n_tensors > 0 {
-            ((cur.pos as u64).div_ceil(alignment) * alignment) as usize
+            (cur.pos as u64).next_multiple_of(alignment) as usize
         } else {
             cur.pos
         };
@@ -118,7 +117,6 @@ impl GgufFile {
 
         Ok(GgufFile {
             version,
-            alignment,
             metadata,
             tensors,
             data_offset,
@@ -130,15 +128,11 @@ impl GgufFile {
         self.version
     }
 
-    pub const fn alignment(&self) -> u64 {
-        self.alignment
-    }
-
     pub fn metadata(&self) -> &MetadataTable {
         &self.metadata
     }
 
-    pub fn tensors(&self) -> &TensorTable {
+    pub fn tensors(&self) -> &Table<TensorInfo> {
         &self.tensors
     }
 
@@ -170,66 +164,6 @@ impl GgufFile {
             return Err(oob(name));
         }
         Ok(self.data.slice(start..end))
-    }
-
-    /// Binds a tensor as a [`WeightTensor`]: F32 data is borrowed zero-copy
-    /// from the file mapping, F16 is widened once. The mapping stays alive as
-    /// long as any bound weight does (the `Bytes` refcount owns it).
-    pub fn tensor_from(&self, name: &str) -> Result<WeightTensor, GgufError> {
-        let info = self
-            .tensor(name)
-            .ok_or_else(|| GgufError::TensorNotFound(name.into()))?;
-        let dtype = info
-            .dtype()
-            .ok_or_else(|| GgufError::UnsupportedTensorType {
-                name: name.into(),
-                type_id: info.type_id,
-            })?;
-        let shape = info.dims_to_shape();
-        let bytes = self.tensor_data(name)?;
-        let tensor = WeightTensor::from_gguf_bytes(dtype, shape, bytes)?;
-
-        Ok(tensor)
-    }
-
-    /// Loads a tensor and checks it is exactly `[rows, cols]`.
-    pub fn load(
-        &self,
-        name: &str,
-        want_rows: usize,
-        want_cols: usize,
-    ) -> Result<WeightTensor, GgufError> {
-        let tensor = self.tensor_from(name)?;
-        let got_rows = tensor.rows();
-        let got_cols = tensor.cols();
-        if got_rows != want_rows || got_cols != want_cols {
-            return Err(GgufError::ShapeMismatch {
-                name: name.into(),
-                got_rows,
-                got_cols,
-                want_rows,
-                want_cols,
-            });
-        }
-        Ok(tensor)
-    }
-
-    /// Loads a tensor checking only its row width, returning it with whatever row
-    /// count the file declares (used for `token_embd`, which fixes `n_vocab`).
-    pub fn load_cols(&self, name: &str, want_cols: usize) -> Result<WeightTensor, GgufError> {
-        let tensor = self.tensor_from(name)?;
-        let got_rows = tensor.rows();
-        let got_cols = tensor.cols();
-        if got_cols != want_cols {
-            return Err(GgufError::ShapeMismatch {
-                name: name.into(),
-                got_rows,
-                got_cols,
-                want_rows: got_rows,
-                want_cols,
-            });
-        }
-        Ok(tensor)
     }
 }
 
@@ -325,13 +259,13 @@ impl<'a> Cursor<'a> {
 
     fn read_value(&mut self, key: &str) -> Result<Value, GgufError> {
         let type_id = self.read_u32()?;
-        let vtype = ValueType::from_id(type_id).ok_or(GgufError::InvalidValueType(type_id))?;
+        let vtype = ValueType::from_repr(type_id).ok_or(GgufError::InvalidValueType(type_id))?;
         if vtype != ValueType::Array {
             return self.read_scalar(vtype);
         }
 
         let elem_id = self.read_u32()?;
-        let elem = ValueType::from_id(elem_id).ok_or(GgufError::InvalidValueType(elem_id))?;
+        let elem = ValueType::from_repr(elem_id).ok_or(GgufError::InvalidValueType(elem_id))?;
         if elem == ValueType::Array {
             return Err(GgufError::NestedArray(key.into()));
         }
@@ -420,12 +354,10 @@ impl<'a> Cursor<'a> {
             offset,
         };
 
-        if let Some(dtype) = info.dtype() {
-            // surface a PartialBlock error now; nbytes() folds it into None
-            dtype.row_byte_size(info.dims.first().copied().unwrap_or(1) as usize)?;
-            if info.nbytes().is_none() {
-                return Err(GgufError::SizeOverflow { name: info.name });
-            }
+        let is_known_dtype = info.dtype().is_some();
+        let is_size_overflow = info.nbytes().is_none();
+        if is_known_dtype && is_size_overflow {
+            return Err(GgufError::SizeOverflow { name: info.name });
         }
         Ok(info)
     }

@@ -19,7 +19,8 @@ pub use naive::{DotProductNaive, MatMulNtNaive, matmul_nt};
 
 use std::marker::PhantomData;
 
-use crate::tensor::{MatmulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
+use super::assert_matmul_nt_shapes;
+use crate::tensor::{MatmulNtKernel, TensorView, TensorViewMut, WeightTensor};
 
 /// An arbitrary dot product over two equal-length contiguous rows: the
 /// entire degree of freedom a dot-family kernel has.
@@ -56,20 +57,8 @@ impl<D: DotProduct> MatmulNtKernel for MatMulNtDot<D> {
 /// drives one dot at a time.
 #[hotpath::measure]
 fn matmul_nt_dot<D: DotProduct>(a: TensorView, b: TensorView, mut out: TensorViewMut) {
-    let (m, k, n) = (a.rows(), a.cols(), b.rows());
-    assert_eq!(
-        k,
-        b.cols(),
-        "matmul_nt: contracted dim mismatch, {} vs {}",
-        a.shape(),
-        b.shape(),
-    );
-    assert_eq!(
-        out.shape(),
-        Shape::new(m, n),
-        "matmul_nt: out must be [{m}, {n}], got {}",
-        out.shape(),
-    );
+    assert_matmul_nt_shapes(a.shape(), b.shape(), out.shape());
+    let m = a.rows();
 
     for i in 0..m {
         let a_row = a.row(i);

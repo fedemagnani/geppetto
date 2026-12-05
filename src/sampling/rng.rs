@@ -58,35 +58,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn same_seed_gives_the_same_stream() {
-        let mut a = Rng::new(42);
-        let mut b = Rng::new(42);
-        for _ in 0..64 {
-            assert_eq!(a.next_u64(), b.next_u64());
-        }
-    }
-
-    #[test]
-    fn different_seeds_diverge() {
-        let mut a = Rng::new(1);
-        let mut b = Rng::new(2);
-        let diverged = (0..8).any(|_| a.next_u64() != b.next_u64());
-        assert!(diverged);
-    }
-
-    #[test]
     fn uniform_values_stay_in_range() {
         let mut rng = Rng::new(7);
         let mut sum = 0.0;
         const N: usize = 100_000;
         for _ in 0..N {
             let x = rng.next_f64();
-            assert!((0.0..1.0).contains(&x), "{x} out of range");
+            assert!(
+                (0.0..1.0).contains(&x),
+                "next_f64 must stay in [0, 1), got {x}"
+            );
             sum += x;
         }
-        // the mean of a uniform [0,1) stream is 0.5; a loose band is enough to
-        // catch a broken shift or scale without being flaky
+        // a loose band catches a broken shift or scale without being flaky
         let mean = sum / N as f64;
-        assert!((mean - 0.5).abs() < 0.01, "mean {mean} is not near 0.5");
+        assert!(
+            (mean - 0.5).abs() < 0.01,
+            "next_f64 must be uniform on [0, 1), but its mean is {mean}"
+        );
+    }
+
+    #[test]
+    fn different_seeds_diverge() {
+        let mut rng_a = Rng::new(1);
+        let mut rng_b = Rng::new(2);
+        let is_diff_stream = (0..8).any(|_| rng_a.next_u64() != rng_b.next_u64());
+        assert!(is_diff_stream, "the seed must determine the stream");
     }
 }

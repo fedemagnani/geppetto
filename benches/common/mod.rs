@@ -4,31 +4,18 @@
 //! for itself what a cell measures -- its workload and the driver loop
 //! that knows how to construct one.
 
-use geppetto::bench::{SampleBudget, Samples};
+use geppetto::bench::Samples;
 use indicatif::{ProgressBar, ProgressStyle};
 
 /// Accumulates one [`SummaryStats`] row per kernel x workload cell, then
 /// renders them as a table. It never runs anything: the owning bench
 /// samples a cell and hands the result to [`record`](Collector::record).
+#[derive(Default)]
 pub struct Collector {
-    budget: SampleBudget,
     rows: Vec<SummaryStats>,
 }
 
 impl Collector {
-    pub fn new(budget: SampleBudget) -> Collector {
-        Collector {
-            budget,
-            rows: Vec::new(),
-        }
-    }
-
-    /// The budget every cell samples under, so a bench's driver loop reads
-    /// it from here instead of threading a second copy around.
-    pub fn budget(&self) -> SampleBudget {
-        self.budget
-    }
-
     /// Adds one cell: `workload` labels the row, `flops` is the floating
     /// point work of one timed call at that cell.
     pub fn record(&mut self, kernel: &str, workload: String, flops: f64, samples: &Samples) {

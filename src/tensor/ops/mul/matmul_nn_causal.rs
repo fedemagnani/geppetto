@@ -1,6 +1,6 @@
 use crate::tensor::{Shape, TensorView, TensorViewMut};
 
-/// [`matmul_nn`] with the causal accumulation bound: `out` row `i` sums
+/// `a @ b` with the causal accumulation bound: `out` row `i` sums
 /// `a[i, t] * b row t` only over `t < n_past + i + 1` (clamped to `k`), the
 /// same valid prefix [`softmax_causal`] normalizes over. Columns of `a`
 /// beyond the bound are never read, so they may hold garbage (or NaN

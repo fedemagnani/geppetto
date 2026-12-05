@@ -17,12 +17,12 @@ pub(crate) mod test;
 
 pub use error::ModelError;
 pub use hparams::HParams;
-pub use layout::{Gpt2Layout, Gpt2Persistent, Gpt2Scratch, Gpt2Views};
 pub use state::Gpt2State;
 pub use weights::{Gpt2TransformerWeights, Gpt2Weights};
 
 use crate::gguf::GgufFile;
-use crate::tensor::{MatMulNtPackedNeon, MatmulNtKernel};
+use crate::tensor::MatmulNtKernel;
+use crate::tensor::ops::mul::matmul_nt::MatMulNtPackedNeon;
 
 /// The model, generic over the matmul kernel its five weight matmuls run
 /// through (the Q@K^T score matmul in attention stays on the raw
@@ -64,38 +64,9 @@ impl<K: MatmulNtKernel> Gpt2Model<K> {
         &self.weights
     }
 
-    pub fn kernel(&self) -> &K {
-        &self.matmul_kernel
-    }
-
     /// A fresh inference state (arena + KV cache) sized for this model.
     pub fn new_state(&self) -> Gpt2State {
-        let kernel_scratch = self.kernel_scratch_len();
-        Gpt2State::new(self.hparams, self.weights.vocabulary_size(), kernel_scratch)
-    }
-
-    /// Worst-case kernel scratch for one forward pass: the max of
-    /// [`MatmulNtKernel::scratch_len`] over the five weight-matmul shapes at
-    /// `m = n_ctx` (a full-context prefill). A plain float count, so the
-    /// layout stays kernel-agnostic.
-    fn kernel_scratch_len(&self) -> usize {
-        let hp = &self.hparams;
-        let n_embd = hp.n_embd;
         let n_vocab = self.weights.vocabulary_size();
-        // (k, n) of the qkv, attention-out, ffn-up, ffn-down and unembedding
-        // matmuls; mirrors the call sites in forward.rs
-        let shapes = [
-            (n_embd, 3 * n_embd),
-            (n_embd, n_embd),
-            (n_embd, hp.n_ff),
-            (hp.n_ff, n_embd),
-            (n_embd, n_vocab),
-        ];
-        let mut worst = 0;
-        for (k, n) in shapes {
-            let need = self.matmul_kernel.scratch_len(hp.n_ctx, k, n);
-            worst = worst.max(need);
-        }
-        worst
+        Gpt2State::new(self.hparams, n_vocab, self.weights.kernel_scratch_len)
     }
 }

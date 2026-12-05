@@ -21,13 +21,13 @@
 //! [`pack`]: MatmulNtKernel::pack
 //! [`scratch_len`]: MatmulNtKernel::scratch_len
 
-use std::arch::aarch64::{vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
+use std::arch::aarch64::{vdupq_n_f32, vfmaq_f32, vld1q_f32};
+
+use super::neon::sum_lanes;
+use super::{FLOATS_IN_VECTOR, assert_matmul_nt_shapes};
 
 use crate::arena::Arena;
 use crate::tensor::{MatmulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
-
-/// f32 lanes in one 128-bit NEON vector.
-const FLOATS_IN_VECTOR: usize = 4;
 
 /// The packed kernel: `ROWS` weight rows per panel, `VECS` accumulator
 /// vectors per row, the register budget of the unpacked NEON tile
@@ -43,21 +43,18 @@ pub struct MatMulNtPackedNeon<const ROWS: usize = 8, const VECS: usize = 2>;
 /// chunk-wise -- `LANES` floats of row 0, of row 1, ... of row
 /// `ROWS - 1`, then every row's next chunk -- so one panel is read start
 /// to end as a single sequential stream. Rows are zero-padded to a full
-/// last panel and `k` to `k_pad`, a multiple of the chunk width; the
+/// last panel and `k` to a multiple of the chunk width; the
 /// arena backing keeps the whole pack one 64-byte-aligned allocation.
-pub struct PackedPanels {
+pub struct PackedPanels<const ROWS: usize, const VECS: usize> {
     panels: Arena,
     n: usize,
     k: usize,
-    k_pad: usize,
-    rows: usize,
-    lanes: usize,
 }
 
 impl<const ROWS: usize, const VECS: usize> MatmulNtKernel for MatMulNtPackedNeon<ROWS, VECS> {
-    type Weights = PackedPanels;
+    type Weights = PackedPanels<ROWS, VECS>;
 
-    fn pack(&self, b: WeightTensor) -> PackedPanels {
+    fn pack(&self, b: WeightTensor) -> PackedPanels<ROWS, VECS> {
         const {
             assert!(ROWS > 0 && VECS > 0);
         }
@@ -90,14 +87,7 @@ impl<const ROWS: usize, const VECS: usize> MatmulNtKernel for MatMulNtPackedNeon
             slot[..src.len()].copy_from_slice(src);
             slot[src.len()..].fill(0.0);
         }
-        PackedPanels {
-            panels,
-            n,
-            k,
-            k_pad,
-            rows: ROWS,
-            lanes,
-        }
+        PackedPanels { panels, n, k }
     }
 
     /// One zero-padded copy of the activations: `m` rows of `k_pad`.
@@ -106,7 +96,13 @@ impl<const ROWS: usize, const VECS: usize> MatmulNtKernel for MatMulNtPackedNeon
         m * k.next_multiple_of(lanes)
     }
 
-    fn matmul_nt(&self, a: TensorView, b: &PackedPanels, out: TensorViewMut, scratch: &mut [f32]) {
+    fn matmul_nt(
+        &self,
+        a: TensorView,
+        b: &PackedPanels<ROWS, VECS>,
+        out: TensorViewMut,
+        scratch: &mut [f32],
+    ) {
         matmul_nt_packed::<ROWS, VECS>(a, b, out, scratch);
     }
 }
@@ -117,31 +113,15 @@ impl<const ROWS: usize, const VECS: usize> MatmulNtKernel for MatMulNtPackedNeon
 #[hotpath::measure]
 fn matmul_nt_packed<const ROWS: usize, const VECS: usize>(
     a: TensorView,
-    b: &PackedPanels,
+    b: &PackedPanels<ROWS, VECS>,
     mut out: TensorViewMut,
     scratch: &mut [f32],
 ) {
     let (m, k, n) = (a.rows(), a.cols(), b.n);
-    assert_eq!(
-        k,
-        b.k,
-        "matmul_nt: contracted dim mismatch, {} vs packed k {}",
-        a.shape(),
-        b.k,
-    );
-    assert_eq!(
-        (b.rows, b.lanes),
-        (ROWS, FLOATS_IN_VECTOR * VECS),
-        "matmul_nt: weights were packed for another tile shape",
-    );
-    assert_eq!(
-        out.shape(),
-        Shape::new(m, n),
-        "matmul_nt: out must be [{m}, {n}], got {}",
-        out.shape(),
-    );
+    let packed_shape = Shape::new(n, b.k);
+    assert_matmul_nt_shapes(a.shape(), packed_shape, out.shape());
 
-    let k_pad = b.k_pad;
+    let k_pad = k.next_multiple_of(FLOATS_IN_VECTOR * VECS);
     let a_pad = &mut scratch[..m * k_pad];
     for (i, row_pad) in a_pad.chunks_exact_mut(k_pad).enumerate() {
         row_pad[..k].copy_from_slice(a.row(i));
@@ -197,12 +177,7 @@ fn panel_tile<const ROWS: usize, const VECS: usize>(a_pad: &[f32], panel: &[f32]
 
         let mut sums = [0.0f32; ROWS];
         for (row, sum) in sums.iter_mut().enumerate() {
-            let acc_row = acc[row];
-            let mut vec_sum = acc_row[0];
-            for acc_vec in &acc_row[1..] {
-                vec_sum = vaddq_f32(vec_sum, *acc_vec);
-            }
-            *sum = vaddvq_f32(vec_sum);
+            *sum = sum_lanes(acc[row]);
         }
         sums
     }

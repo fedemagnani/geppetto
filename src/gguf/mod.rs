@@ -13,11 +13,12 @@ mod value;
 pub(crate) mod test;
 
 pub use error::GgufError;
-pub use reader::{GgufFile, MetadataTable, TensorTable};
-pub use tensor_info::{MAX_DIMS, MAX_NAME_LEN, TensorInfo};
+pub use reader::{GgufFile, MetadataTable, Table};
+pub use tensor_info::TensorInfo;
+pub(crate) use tensor_info::{MAX_DIMS, MAX_NAME_LEN};
 pub use value::{ArrayValue, Value, ValueType};
 
-pub const MAGIC: [u8; 4] = *b"GGUF";
+pub(crate) const MAGIC: [u8; 4] = *b"GGUF";
 
 /// Hard cap on array lengths, mirroring `GGUF_MAX_ARRAY_ELEMENTS`.
-pub const MAX_ARRAY_ELEMENTS: u64 = 1 << 30;
+pub(crate) const MAX_ARRAY_ELEMENTS: u64 = 1 << 30;

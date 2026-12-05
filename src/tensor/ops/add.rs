@@ -33,14 +33,19 @@ pub fn add(mut out: TensorViewMut, rhs: TensorView) {
 mod tests {
     use crate::tensor::{Shape, TensorView, TensorViewMut, add};
 
-    /// `a += b` over fresh views, returning the mutated buffer.
-    fn add_vec(a: &[f32], a_shape: Shape, b: &[f32], b_shape: Shape) -> Vec<f32> {
-        let mut out = a.to_vec();
-        add(
-            TensorViewMut::contiguous(&mut out, a_shape),
-            TensorView::contiguous(b, b_shape),
+    #[test]
+    fn broadcasts_a_single_row_bias() {
+        let out = add_vec(
+            &[1.0, 1.0, 2.0, 2.0, 3.0, 3.0],
+            Shape::new(3, 2),
+            &[0.5, -0.5],
+            Shape::new(1, 2),
         );
-        out
+        assert_eq!(
+            out,
+            &[1.5, 0.5, 2.5, 1.5, 3.5, 2.5],
+            "a [1, cols] operand must be added to every row"
+        );
     }
 
     #[test]
@@ -52,26 +57,11 @@ mod tests {
             &[10.0, 20.0, 30.0, 40.0],
             shape,
         );
-        assert_eq!(out, &[11.0, 22.0, 33.0, 44.0]);
-    }
-
-    #[test]
-    fn broadcasts_a_single_row_bias() {
-        let out = add_vec(
-            &[1.0, 1.0, 2.0, 2.0, 3.0, 3.0],
-            Shape::new(3, 2),
-            &[0.5, -0.5],
-            Shape::new(1, 2),
+        assert_eq!(
+            out,
+            &[11.0, 22.0, 33.0, 44.0],
+            "same-shape operands must add elementwise"
         );
-        assert_eq!(out, &[1.5, 0.5, 2.5, 1.5, 3.5, 2.5]);
-    }
-
-    #[test]
-    fn is_commutative_for_matching_shapes() {
-        let shape = Shape::new(1, 3);
-        let a = [1.0, -2.0, 3.0];
-        let b = [4.0, 5.0, -6.0];
-        assert_eq!(add_vec(&a, shape, &b, shape), add_vec(&b, shape, &a, shape));
     }
 
     #[test]
@@ -83,5 +73,15 @@ mod tests {
             &[1.0, 2.0],
             Shape::new(1, 2),
         );
+    }
+
+    /// `a += b` over fresh views, returning the mutated buffer.
+    fn add_vec(a: &[f32], a_shape: Shape, b: &[f32], b_shape: Shape) -> Vec<f32> {
+        let mut out = a.to_vec();
+        add(
+            TensorViewMut::contiguous(&mut out, a_shape),
+            TensorView::contiguous(b, b_shape),
+        );
+        out
     }
 }

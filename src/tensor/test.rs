@@ -2,7 +2,9 @@
 //! xorshift, not the `rand` crate: the plan introduces `rand` in epoch 5 for
 //! sampling, and tests want reproducibility without a runtime dependency.
 
-use crate::tensor::{Shape, TensorView, TensorViewMut, matmul_nt};
+use bytes::Bytes;
+
+use crate::tensor::{DType, Shape, TensorView, TensorViewMut, WeightTensor, matmul_nt};
 
 /// xorshift64* -- adequate for filling test buffers, not for sampling.
 pub struct Rng(u64);
@@ -64,13 +66,21 @@ pub fn matmul_vec(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32
     out
 }
 
-/// Asserts two buffers have the same length and elementwise-close data.
-pub fn assert_close(a: &[f32], b: &[f32], tol: f32) {
-    assert_eq!(a.len(), b.len(), "length mismatch");
+/// Asserts two buffers have the same length and elementwise-close data, reporting `invariant` on failure.
+pub fn assert_close(a: &[f32], b: &[f32], tol: f32, invariant: impl std::fmt::Display) {
+    assert_eq!(a.len(), b.len(), "length mismatch: {invariant}");
     for (i, (&x, &y)) in a.iter().zip(b).enumerate() {
         assert!(
             (x - y).abs() <= tol,
-            "element {i}: {x} vs {y} exceeds tol {tol}"
+            "element {i}: {x} vs {y} exceeds tol {tol}: {invariant}"
         );
     }
+}
+
+/// Binds raw values as an `[n, k]` weight, the way the model hands one to `MatmulNtKernel::pack`.
+pub fn weight_tensor(values: &[f32], n: usize, k: usize) -> WeightTensor {
+    let raw: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let bytes = Bytes::from(raw);
+    WeightTensor::from_gguf_bytes(DType::F32, Shape::new(n, k), bytes)
+        .expect("byte count matches [n, k] by construction")
 }

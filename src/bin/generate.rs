@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -7,8 +8,8 @@ use clap::Parser;
 use geppetto::generate::{GenerationConfig, Generator, StopReason, Utf8Stream};
 use geppetto::gguf::GgufFile;
 use geppetto::gpt2::Gpt2Model;
-use geppetto::sampling::{Sampler, SamplerConfig};
-use geppetto::tokenizer::Tokenizer;
+use geppetto::sampling::{Greedy, Sampler, Stochastic, StochasticConfig};
+use geppetto::tokenizer::{TokenId, Tokenizer};
 
 /// Generate text with a GPT-2 GGUF model.
 #[derive(Parser)]
@@ -39,16 +40,14 @@ struct Cli {
 }
 
 impl Cli {
-    fn sampler(&self) -> Result<Sampler, Box<dyn std::error::Error>> {
-        let config = SamplerConfig {
+    fn stochastic_config(&self) -> StochasticConfig {
+        StochasticConfig {
             temperature: self.temp,
             top_k: self.top_k,
             top_p: self.top_p,
-            min_keep: 1,
+            min_keep: NonZeroUsize::MIN,
             seed: self.seed,
-        };
-        let out = Sampler::new(config)?;
-        Ok(out)
+        }
     }
 }
 
@@ -77,13 +76,28 @@ fn run(args: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         prompt_tokens.push(eos);
     }
 
-    let sampler = args.sampler()?;
-
     let config = GenerationConfig {
         max_new_tokens: args.max_tokens,
         eos: (!args.ignore_eos).then_some(eos),
     };
-    let mut generator = Generator::new(&model, sampler, config, &prompt_tokens)?;
+    let is_greedy = args.temp <= 0.0;
+    if is_greedy {
+        return stream_generation(args, &model, &tokenizer, &prompt_tokens, config, Greedy);
+    }
+    let sampler = Stochastic::new(args.stochastic_config())?;
+    stream_generation(args, &model, &tokenizer, &prompt_tokens, config, sampler)
+}
+
+/// Streams generated text to stdout as it is sampled, then reports throughput on stderr.
+fn stream_generation<S: Sampler>(
+    args: &Cli,
+    model: &Gpt2Model,
+    tokenizer: &Tokenizer,
+    prompt_tokens: &[TokenId],
+    config: GenerationConfig,
+    sampler: S,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut generator = Generator::new(model, sampler, config, prompt_tokens)?;
 
     let hp = model.hparams();
     eprintln!(

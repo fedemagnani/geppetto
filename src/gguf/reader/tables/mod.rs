@@ -3,7 +3,6 @@
 
 mod metadata_table;
 mod table;
-mod tensor_table;
 
 pub use metadata_table::MetadataTable;
-pub use tensor_table::TensorTable;
+pub use table::{DuplicateKey, Table};

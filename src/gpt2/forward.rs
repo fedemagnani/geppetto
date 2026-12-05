@@ -59,10 +59,7 @@ impl<K: MatmulNtKernel> Gpt2Model<K> {
         let head_dim = hp.head_dim();
         let qkv_width = 3 * n_embd;
 
-        // nothing can fail past this point, so the bookkeeping happens before
-        // the arena borrow starts
-        state.advance(n_new);
-        let (views, mut kv) = state.begin_pass();
+        let (views, mut kv) = state.begin_pass(n_new);
 
         /////////////////////////////
         // Compute embeddings + positional encodings
@@ -117,7 +114,7 @@ impl<K: MatmulNtKernel> Gpt2Model<K> {
                 views.scores,
                 views.attn_out,
                 n_new,
-                n_kv,
+                n_past,
                 hp.n_head,
                 head_dim,
             );

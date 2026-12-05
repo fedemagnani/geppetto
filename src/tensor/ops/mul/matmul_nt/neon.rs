@@ -14,14 +14,11 @@
 //! Like the rest of the crate's constants, this module assumes the aarch64
 //! NEON machine it is researched on; it is not `cfg`-gated.
 
-use std::arch::aarch64::{vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
+use std::arch::aarch64::{float32x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
 
-use super::{DotProduct, DotProductAutoVec};
+use super::{DotProduct, DotProductAutoVec, FLOATS_IN_VECTOR, assert_matmul_nt_shapes};
 use crate::tensor::ops::mul_add::Fma;
-use crate::tensor::{MatmulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
-
-/// f32 lanes in one 128-bit NEON vector.
-const FLOATS_IN_VECTOR: usize = 4;
+use crate::tensor::{MatmulNtKernel, TensorView, TensorViewMut, WeightTensor};
 
 /// The intrinsics tile: `ROWS` weight rows per loaded `a` chunk, `VECS`
 /// accumulator vectors (of 4 lanes each) per row. Raw weights, zero
@@ -57,20 +54,8 @@ fn matmul_nt_neon<const ROWS: usize, const VECS: usize>(
     b: TensorView,
     mut out: TensorViewMut,
 ) {
-    let (m, k, n) = (a.rows(), a.cols(), b.rows());
-    assert_eq!(
-        k,
-        b.cols(),
-        "matmul_nt: contracted dim mismatch, {} vs {}",
-        a.shape(),
-        b.shape(),
-    );
-    assert_eq!(
-        out.shape(),
-        Shape::new(m, n),
-        "matmul_nt: out must be [{m}, {n}], got {}",
-        out.shape(),
-    );
+    assert_matmul_nt_shapes(a.shape(), b.shape(), out.shape());
+    let (m, n) = (a.rows(), b.rows());
 
     let n_tiled = n / ROWS * ROWS;
     for i in 0..m {
@@ -132,12 +117,7 @@ fn tile<const ROWS: usize, const VECS: usize>(
         let a_tail = &a_row[k_tiled..];
         let mut sums = [0.0f32; ROWS];
         for (row, sum) in sums.iter_mut().enumerate() {
-            let acc_row = acc[row];
-            let mut vec_sum = acc_row[0];
-            for acc_vec in &acc_row[1..] {
-                vec_sum = vaddq_f32(vec_sum, *acc_vec);
-            }
-            let mut tail_sum = vaddvq_f32(vec_sum);
+            let mut tail_sum = sum_lanes(acc[row]);
             let b_tail = &b_rows[row][k_tiled..];
             for (x, y) in a_tail.iter().zip(b_tail) {
                 tail_sum = x.mul_add(*y, tail_sum);
@@ -145,5 +125,18 @@ fn tile<const ROWS: usize, const VECS: usize>(
             *sum = tail_sum;
         }
         sums
+    }
+}
+
+/// Sums every lane of `VECS` accumulator vectors into one f32.
+#[inline(always)]
+pub(super) fn sum_lanes<const VECS: usize>(vectors: [float32x4_t; VECS]) -> f32 {
+    // SAFETY: NEON is baseline on aarch64 and these intrinsics touch no memory.
+    unsafe {
+        let mut vec_sum = vectors[0];
+        for vector in &vectors[1..] {
+            vec_sum = vaddq_f32(vec_sum, *vector);
+        }
+        vaddvq_f32(vec_sum)
     }
 }

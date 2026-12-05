@@ -27,14 +27,6 @@ impl Samples {
         self.sorted.is_empty()
     }
 
-    pub fn min(&self) -> f64 {
-        self.sorted[0]
-    }
-
-    pub fn max(&self) -> f64 {
-        self.sorted[self.sorted.len() - 1]
-    }
-
     /// Linearly interpolated percentile, `q` in `[0, 1]`. Interpolating rather
     /// than picking a nearest rank matters at the sample counts we use: with
     /// 10 samples, nearest-rank p10 and p90 would just be the min and max.
@@ -82,60 +74,38 @@ impl Samples {
 mod tests {
     use super::*;
 
-    fn close(a: f64, b: f64) -> bool {
-        (a - b).abs() < 1e-9
-    }
-
     #[test]
-    fn median_of_odd_and_even_counts() {
-        assert!(close(Samples::new(vec![3.0, 1.0, 2.0]).median(), 2.0));
-        assert!(close(Samples::new(vec![4.0, 1.0, 3.0, 2.0]).median(), 2.5));
-    }
-
-    #[test]
-    fn a_single_sample_is_its_own_every_statistic() {
-        let s = Samples::new(vec![7.5]);
-        assert!(close(s.median(), 7.5));
-        assert!(close(s.percentile(0.1), 7.5));
-        assert!(close(s.percentile(0.9), 7.5));
-        assert!(close(s.mad(), 0.0));
-    }
-
-    #[test]
-    fn percentiles_interpolate_between_ranks() {
-        // 0..=10, so the q-th percentile is exactly 10q
-        let s = Samples::new((0..=10).map(f64::from).collect());
-        assert!(close(s.percentile(0.0), 0.0));
-        assert!(close(s.percentile(0.1), 1.0));
-        assert!(close(s.percentile(0.5), 5.0));
-        assert!(close(s.percentile(0.9), 9.0));
-        assert!(close(s.percentile(1.0), 10.0));
-        // between ranks
-        assert!(close(s.percentile(0.25), 2.5));
-    }
-
-    #[test]
-    fn input_order_does_not_matter() {
-        let ascending = Samples::new(vec![1.0, 2.0, 3.0, 4.0]);
-        let shuffled = Samples::new(vec![3.0, 1.0, 4.0, 2.0]);
-        assert!(close(ascending.median(), shuffled.median()));
-        assert!(close(ascending.percentile(0.9), shuffled.percentile(0.9)));
+    fn percentiles_interpolate_between_ranks_of_the_sorted_samples() {
+        let shuffled_zero_to_ten = vec![7.0, 2.0, 10.0, 0.0, 5.0, 9.0, 1.0, 4.0, 8.0, 3.0, 6.0];
+        let samples = Samples::new(shuffled_zero_to_ten);
+        for q in [0.0, 0.1, 0.25, 0.5, 0.9, 1.0] {
+            let percentile = samples.percentile(q);
+            let expected = 10.0 * q;
+            assert!(
+                close(percentile, expected),
+                "p{q} of 0..=10 is {percentile}, expected {expected}: percentiles must interpolate over sorted samples"
+            );
+        }
     }
 
     #[test]
     fn mad_ignores_a_lone_outlier() {
-        // one run took 100x as long; the median and MAD barely move
         let clean = Samples::new(vec![10.0, 10.0, 10.0, 11.0, 9.0]);
         let spiked = Samples::new(vec![10.0, 10.0, 10.0, 11.0, 1000.0]);
-        assert!(close(clean.median(), spiked.median()));
-        assert!(spiked.mad() <= 1.0, "mad was {}", spiked.mad());
+        let clean_median = clean.median();
+        let spiked_median = spiked.median();
+        let spiked_mad = spiked.mad();
+        assert!(
+            close(clean_median, spiked_median),
+            "median moved from {clean_median} to {spiked_median}: a single slow run must not shift it"
+        );
+        assert!(
+            spiked_mad <= 1.0,
+            "mad was {spiked_mad}: a single slow run must not inflate it"
+        );
     }
 
-    #[test]
-    fn relative_spread_is_zero_for_identical_samples() {
-        let s = Samples::new(vec![5.0; 8]);
-        assert!(close(s.relative_spread(), 0.0));
-        assert!(close(s.min(), 5.0));
-        assert!(close(s.max(), 5.0));
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
     }
 }

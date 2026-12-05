@@ -10,7 +10,7 @@ pub struct Report {
     pub model: String,
     pub model_bytes: u64,
     pub results: Vec<ScenarioResult>,
-    pub peak_rss_bytes: u64,
+    pub peak_rss_bytes: Option<u64>,
 }
 
 impl Report {
@@ -44,8 +44,10 @@ impl Report {
         let _ = writeln!(out, "  model size {:.1} MB", self.model_bytes as f64 / 1e6);
         let _ = writeln!(out, "  commit     {}", env.commit);
         let _ = writeln!(out, "  rustc      {}", env.rustc);
-        let _ = writeln!(out, "  profile    {}", env.profile);
-        let _ = writeln!(out, "  cores      {}", env.cores);
+        let profile = profile_name(env.is_release_build);
+        let cores = or_unknown(env.cores);
+        let _ = writeln!(out, "  profile    {profile}");
+        let _ = writeln!(out, "  cores      {cores}");
 
         let instrumentation = if env.instrumentation.is_empty() {
             "none".to_string()
@@ -59,10 +61,10 @@ impl Report {
                 out,
                 "\n  WARNING: these timings are NOT KPI grade.\n  \
                  {}Record KPIs from a --release build with no profiling features.",
-                if env.profile == "debug" {
-                    "This is a debug build. "
-                } else {
+                if env.is_release_build {
                     "Instrumentation perturbs what it measures. "
+                } else {
+                    "This is a debug build. "
                 }
             );
         }
@@ -88,17 +90,14 @@ impl Report {
             self.write_row(out, &scenario.to_string(), "tok/s", &per_second);
             self.write_row(out, "  latency", "ms/tok", &result.millis_per_token());
 
-            if alloc::is_installed() {
-                self.write_row(out, "  allocs", "/fwd", &result.allocs_per_forward());
-                self.write_row(out, "  alloc bytes", "B/fwd", &result.bytes_per_forward());
+            if let Some(allocs_per_forward) = result.allocs_per_forward() {
+                self.write_row(out, "  allocs", "/fwd", &allocs_per_forward);
             }
-            let _ = writeln!(
-                out,
-                "{:<18} {:>7} {:>12}",
-                "  peak RSS",
-                "",
-                format!("{:.0} MB", result.peak_rss_bytes() as f64 / 1e6)
-            );
+            if let Some(bytes_per_forward) = result.bytes_per_forward() {
+                self.write_row(out, "  alloc bytes", "B/fwd", &bytes_per_forward);
+            }
+            let peak_rss = megabytes_or_unknown(result.peak_rss_bytes());
+            let _ = writeln!(out, "{:<18} {:>7} {:>12}", "  peak RSS", "", peak_rss);
         }
         let _ = writeln!(out);
     }
@@ -117,16 +116,15 @@ impl Report {
     }
 
     fn write_summary(&self, out: &mut String) {
-        let _ = writeln!(
-            out,
-            "peak RSS   {:.0} MB (whole process, all scenarios)",
-            self.peak_rss_bytes as f64 / 1e6
-        );
-        if self.model_bytes > 0 {
+        let peak_rss = megabytes_or_unknown(self.peak_rss_bytes);
+        let _ = writeln!(out, "peak RSS   {peak_rss} (whole process, all scenarios)");
+        if let Some(peak_rss_bytes) = self.peak_rss_bytes
+            && self.model_bytes > 0
+        {
             let _ = writeln!(
                 out,
                 "           {:.2}x the model file",
-                self.peak_rss_bytes as f64 / self.model_bytes as f64
+                peak_rss_bytes as f64 / self.model_bytes as f64
             );
         }
         if !alloc::is_installed() {
@@ -147,8 +145,10 @@ impl Report {
         let _ = writeln!(out, "  \"model_bytes\": {},", self.model_bytes);
         let _ = writeln!(out, "  \"commit\": {},", quote(&self.environment.commit));
         let _ = writeln!(out, "  \"rustc\": {},", quote(&self.environment.rustc));
-        let _ = writeln!(out, "  \"profile\": {},", quote(self.environment.profile));
-        let _ = writeln!(out, "  \"cores\": {},", self.environment.cores);
+        let profile = profile_name(self.environment.is_release_build);
+        let cores = or_null(self.environment.cores);
+        let _ = writeln!(out, "  \"profile\": {},", quote(profile));
+        let _ = writeln!(out, "  \"cores\": {cores},");
         let _ = writeln!(
             out,
             "  \"instrumentation\": [{}],",
@@ -164,7 +164,8 @@ impl Report {
             "  \"kpi_grade\": {},",
             self.environment.timings_are_kpi_grade()
         );
-        let _ = writeln!(out, "  \"peak_rss_bytes\": {},", self.peak_rss_bytes);
+        let peak_rss_bytes = or_null(self.peak_rss_bytes);
+        let _ = writeln!(out, "  \"peak_rss_bytes\": {peak_rss_bytes},");
         let _ = writeln!(out, "  \"scenarios\": [");
 
         let rows: Vec<String> = self.results.iter().map(scenario_json).collect();
@@ -203,19 +204,16 @@ fn scenario_json(result: &ScenarioResult) -> String {
             "\"ms_per_token_median\": {:.4}, ",
             result.millis_per_token().median()
         );
-        if alloc::is_installed() {
-            let _ = write!(
-                out,
-                "\"allocs_per_forward_median\": {:.1}, ",
-                result.allocs_per_forward().median()
-            );
-            let _ = write!(
-                out,
-                "\"alloc_bytes_per_forward_median\": {:.0}, ",
-                result.bytes_per_forward().median()
-            );
+        if let Some(allocs_per_forward) = result.allocs_per_forward() {
+            let median = allocs_per_forward.median();
+            let _ = write!(out, "\"allocs_per_forward_median\": {median:.1}, ");
         }
-        let _ = write!(out, "\"peak_rss_bytes\": {}, ", result.peak_rss_bytes());
+        if let Some(bytes_per_forward) = result.bytes_per_forward() {
+            let median = bytes_per_forward.median();
+            let _ = write!(out, "\"alloc_bytes_per_forward_median\": {median:.0}, ");
+        }
+        let peak_rss_bytes = or_null(result.peak_rss_bytes());
+        let _ = write!(out, "\"peak_rss_bytes\": {peak_rss_bytes}, ");
     }
     let _ = write!(
         out,
@@ -246,6 +244,25 @@ fn quote(text: &str) -> String {
     out
 }
 
+const fn profile_name(is_release_build: bool) -> &'static str {
+    if is_release_build { "release" } else { "debug" }
+}
+
+fn megabytes_or_unknown(bytes: Option<u64>) -> String {
+    bytes.map_or_else(
+        || "unknown".into(),
+        |bytes| format!("{:.0} MB", bytes as f64 / 1e6),
+    )
+}
+
+fn or_unknown(value: Option<impl ToString>) -> String {
+    value.map_or_else(|| "unknown".into(), |value| value.to_string())
+}
+
+fn or_null(value: Option<impl ToString>) -> String {
+    value.map_or_else(|| "null".into(), |value| value.to_string())
+}
+
 fn format_value(value: f64, unit: &str) -> String {
     match unit {
         "tok/s" => format!("{value:.1} tok/s"),
@@ -262,18 +279,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_strings_are_escaped() {
-        assert_eq!(quote("plain"), "\"plain\"");
-        assert_eq!(quote("say \"hi\""), "\"say \\\"hi\\\"\"");
-        assert_eq!(quote("back\\slash"), "\"back\\\\slash\"");
-        assert_eq!(quote("line\nbreak"), "\"line\\nbreak\"");
-        assert_eq!(quote("\u{1}"), "\"\\u0001\"");
+    fn a_debug_report_is_labelled_not_kpi_grade() {
+        let report = Report::new(debug_environment(), "none.gguf".into(), 0, Vec::new());
+        let text = report.to_text();
+        assert!(
+            text.contains("NOT KPI grade"),
+            "a debug report must carry the warning banner so its numbers never reach the journal:\n{text}"
+        );
     }
 
     #[test]
-    fn values_carry_their_units() {
-        assert_eq!(format_value(19.34, "tok/s"), "19.3 tok/s");
-        assert_eq!(format_value(51.82, "ms/tok"), "51.82 ms");
-        assert_eq!(format_value(1013.0, "/fwd"), "1013");
+    fn json_output_is_well_formed_and_carries_provenance() {
+        let report = Report::new(debug_environment(), "model.gguf".into(), 1234, Vec::new());
+        let json = report.to_json();
+
+        let open_braces = json.matches('{').count();
+        let close_braces = json.matches('}').count();
+        let is_object = json.starts_with('{') && json.trim_end().ends_with('}');
+        assert!(is_object, "json report must be one object:\n{json}");
+        assert_eq!(
+            open_braces, close_braces,
+            "json report has unbalanced braces:\n{json}"
+        );
+        for field in [
+            "\"model\": \"model.gguf\"",
+            "\"model_bytes\": 1234",
+            "\"commit\"",
+            "\"rustc\"",
+            "\"kpi_grade\": false",
+            "\"peak_rss_bytes\"",
+        ] {
+            assert!(
+                json.contains(field),
+                "json report must carry provenance field {field}:\n{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn quote_emits_valid_json_string_literals() {
+        let cases = [
+            ("plain", "\"plain\""),
+            ("say \"hi\"", "\"say \\\"hi\\\"\""),
+            ("back\\slash", "\"back\\\\slash\""),
+            ("line\nbreak", "\"line\\nbreak\""),
+            ("\u{1}", "\"\\u0001\""),
+        ];
+        for (raw, expected) in cases {
+            let quoted = quote(raw);
+            assert_eq!(
+                quoted, expected,
+                "{raw:?} must be escaped into a valid JSON string literal"
+            );
+        }
+    }
+
+    fn debug_environment() -> Environment {
+        Environment {
+            cores: None,
+            rustc: "rustc test".into(),
+            commit: "abc1234".into(),
+            is_release_build: false,
+            instrumentation: Vec::new(),
+        }
     }
 }

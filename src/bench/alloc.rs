@@ -47,11 +47,23 @@ pub struct AllocStats {
 }
 
 impl AllocStats {
-    pub fn now() -> AllocStats {
-        AllocStats {
+    /// Reads the totals, `None` when [`CountingAllocator`] is not the global allocator.
+    pub fn now() -> Option<AllocStats> {
+        if !is_installed() {
+            return None;
+        }
+        let stats = AllocStats {
             count: ALLOC_COUNT.load(Ordering::Relaxed),
             bytes: ALLOC_BYTES.load(Ordering::Relaxed),
-        }
+        };
+        Some(stats)
+    }
+
+    /// Totals accumulated since `before`, `None` when allocations are not counted.
+    pub fn since_snapshot(before: Option<AllocStats>) -> Option<AllocStats> {
+        let before = before?;
+        let now = AllocStats::now()?;
+        Some(now.since(before))
     }
 
     /// Totals accumulated since `self` was taken.
@@ -71,86 +83,51 @@ pub const fn is_installed() -> bool {
     !cfg!(feature = "hotpath-alloc")
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "hotpath-alloc")))]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
 
-    /// The two tests below read exact deltas of the shared counters while
-    /// driving the allocator directly; run concurrently they see each other's
-    /// bumps. Serialize them (ignoring poisoning: a failed test must not fail
-    /// the other one spuriously).
-    static COUNTER_LOCK: Mutex<()> = Mutex::new(());
-
     #[test]
-    fn deltas_subtract_the_baseline() {
-        let a = AllocStats {
-            count: 10,
-            bytes: 100,
-        };
-        let b = AllocStats {
-            count: 25,
-            bytes: 400,
-        };
-        assert_eq!(
-            b.since(a),
-            AllocStats {
-                count: 15,
-                bytes: 300
-            }
-        );
-    }
+    fn counter_counts_allocs_and_moving_reallocs_but_not_deallocs() {
+        let small = Layout::from_size_align(64, 8).expect("valid layout");
+        let grown = Layout::from_size_align(256, 8).expect("valid layout");
+        let before_alloc = AllocStats::now().expect("counting allocator compiled in");
 
-    #[test]
-    fn a_backwards_delta_saturates_instead_of_wrapping() {
-        let a = AllocStats {
-            count: 10,
-            bytes: 100,
-        };
-        let b = AllocStats {
-            count: 5,
-            bytes: 50,
-        };
-        assert_eq!(b.since(a), AllocStats { count: 0, bytes: 0 });
-    }
-
-    /// The counters only move when the allocator is installed as *the* global
-    /// allocator, which happens in the `bench` binary rather than in this test
-    /// harness. So drive the counting logic directly.
-    #[test]
-    fn allocating_through_the_counter_moves_it() {
-        let _guard = COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let layout = Layout::from_size_align(4096, 8).expect("valid layout");
-        let before = AllocStats::now();
-
-        // SAFETY: a non-zero-sized layout, freed below with the same layout.
-        let ptr = unsafe { CountingAllocator.alloc(layout) };
+        // SAFETY: a non-zero-sized layout.
+        let ptr = unsafe { CountingAllocator.alloc(small) };
         assert!(!ptr.is_null(), "allocation failed");
-        // SAFETY: `ptr` came from the call above with this exact layout.
-        unsafe { CountingAllocator.dealloc(ptr, layout) };
+        let after_alloc = AllocStats::now().expect("counting allocator compiled in");
+        // SAFETY: `ptr` came from `alloc` with `small`.
+        let grown_ptr = unsafe { CountingAllocator.realloc(ptr, small, grown.size()) };
+        assert!(!grown_ptr.is_null(), "reallocation failed");
+        let after_realloc = AllocStats::now().expect("counting allocator compiled in");
+        // SAFETY: `grown_ptr` came from `realloc` to `grown.size()`.
+        unsafe { CountingAllocator.dealloc(grown_ptr, grown) };
+        let after_dealloc = AllocStats::now().expect("counting allocator compiled in");
 
-        let delta = AllocStats::now().since(before);
-        assert_eq!(delta.count, 1, "expected exactly one counted allocation");
-        assert_eq!(delta.bytes, 4096);
-    }
-
-    #[test]
-    fn reallocating_counts_as_a_further_allocation() {
-        let _guard = COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let layout = Layout::from_size_align(64, 8).expect("valid layout");
-        // SAFETY: non-zero-sized layout; the pointer is grown then freed with
-        // the layout each call requires.
-        unsafe {
-            let ptr = CountingAllocator.alloc(layout);
-            assert!(!ptr.is_null());
-            let before = AllocStats::now();
-            let grown = CountingAllocator.realloc(ptr, layout, 256);
-            assert!(!grown.is_null());
-            let delta = AllocStats::now().since(before);
-            assert_eq!(delta.count, 1);
-            assert_eq!(delta.bytes, 256);
-            CountingAllocator.dealloc(grown, Layout::from_size_align(256, 8).unwrap());
-        }
+        let alloc_delta = after_alloc.since(before_alloc);
+        let realloc_delta = after_realloc.since(after_alloc);
+        let dealloc_delta = after_dealloc.since(after_realloc);
+        let expected_alloc = AllocStats {
+            count: 1,
+            bytes: 64,
+        };
+        let expected_realloc = AllocStats {
+            count: 1,
+            bytes: 256,
+        };
+        let expected_dealloc = AllocStats { count: 0, bytes: 0 };
+        assert_eq!(
+            alloc_delta, expected_alloc,
+            "an alloc counts once, with its size"
+        );
+        assert_eq!(
+            realloc_delta, expected_realloc,
+            "a realloc counts as a fresh allocation of the new size"
+        );
+        assert_eq!(
+            dealloc_delta, expected_dealloc,
+            "a dealloc is never counted"
+        );
     }
 }

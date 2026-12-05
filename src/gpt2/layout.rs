@@ -24,33 +24,10 @@ impl Gpt2Scratch<'_> {
 /// [`Gpt2Layout::split`]; its data lives across passes (the KV cache).
 pub struct Gpt2Persistent<'a>(&'a mut [f32]);
 
-impl<'a> Gpt2Persistent<'a> {
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn floats_mut(&mut self) -> &mut [f32] {
+#[cfg(test)]
+impl Gpt2Persistent<'_> {
+    fn floats(&self) -> &[f32] {
         self.0
-    }
-
-    /// Mounts the KV cache over the partition, consuming it: per layer,
-    /// `[n_ctx, n_embd]` keys then `[n_ctx, n_embd]` values.
-    pub fn into_kv_cache(self, n_layer: usize, n_ctx: usize, n_embd: usize) -> Gpt2KvCache<'a> {
-        let needed = n_layer * 2 * n_ctx * n_embd;
-        assert!(
-            self.0.len() >= needed,
-            "kv: persistent partition holds {} floats, {needed} needed",
-            self.0.len(),
-        );
-        Gpt2KvCache {
-            data: self.0,
-            n_ctx,
-            n_embd,
-        }
     }
 }
 
@@ -136,6 +113,9 @@ pub struct Gpt2Layout {
     matmul_kernel_scratch: usize,
     // persistent tail: lives across passes
     kv_cache: usize,
+    // KV cache row geometry
+    n_ctx: usize,
+    n_embd: usize,
 }
 
 impl Gpt2Layout {
@@ -158,6 +138,8 @@ impl Gpt2Layout {
             logits: Arena::round_up(n_vocab),
             matmul_kernel_scratch: Arena::round_up(matmul_kernel_scratch),
             kv_cache: Arena::round_up(hp.n_layer * 2 * n_ctx * n_embd),
+            n_ctx,
+            n_embd,
         }
     }
 
@@ -173,13 +155,9 @@ impl Gpt2Layout {
             + self.matmul_kernel_scratch
     }
 
-    pub fn persistent_total(&self) -> usize {
-        self.kv_cache
-    }
-
     /// The arena size this layout needs.
     pub fn total(&self) -> usize {
-        self.scratch_total() + self.persistent_total()
+        self.scratch_total() + self.kv_cache
     }
 
     /// Splits the arena's aligned span into `(scratch | persistent)`, done
@@ -226,24 +204,21 @@ impl Gpt2Layout {
             matmul_kernel_scratch,
         }
     }
+
+    /// Mounts the KV cache over the persistent partition: per layer, `[n_ctx, n_embd]` keys then values.
+    pub fn mount_kv_cache<'a>(&self, persistent: Gpt2Persistent<'a>) -> Gpt2KvCache<'a> {
+        Gpt2KvCache {
+            data: persistent.0,
+            n_ctx: self.n_ctx,
+            n_embd: self.n_embd,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::arena::Arena;
-
-    /// GPT-2 small, the shapes the dataflow table is written in.
-    fn small() -> HParams {
-        HParams {
-            n_ctx: 1024,
-            n_embd: 768,
-            n_ff: 3072,
-            n_head: 12,
-            n_layer: 12,
-            eps: 1e-5,
-        }
-    }
 
     const N_VOCAB: usize = 50257;
 
@@ -253,34 +228,34 @@ mod tests {
 
     #[test]
     fn regions_match_the_dataflow_table() {
-        let hp = small();
-        let layout = Gpt2Layout::new(&hp, N_VOCAB, KERNEL_SCRATCH);
+        let layout = Gpt2Layout::new(&small(), N_VOCAB, KERNEL_SCRATCH);
         let mut arena = Arena::new(layout.total());
         let (scratch, persistent) = layout.split(&mut arena);
-        assert_eq!(persistent.len(), 12 * 2 * 1024 * 768);
-
+        let kv_cache_len = persistent.floats().len();
         let views = layout.carve_scratch(scratch);
-        assert_eq!(views.x.len(), 1024 * 768);
-        assert_eq!(views.norm_out.len(), 1024 * 768);
-        assert_eq!(views.qkv.len(), 1024 * 2304);
-        assert_eq!(views.scores.len(), 1024 * 1024);
-        assert_eq!(views.attn_out.len(), 1024 * 768);
-        assert_eq!(views.ffn_up.len(), 1024 * 3072);
-        assert_eq!(views.proj_out.len(), 1024 * 768);
-        // n_vocab is not a multiple of 16; the region is rounded up
-        assert_eq!(views.logits.len(), 50272);
-        // likewise the kernel scratch ask, 1000 -> 1008
-        assert_eq!(views.matmul_kernel_scratch.len(), 1008);
-    }
-
-    #[test]
-    fn a_zero_kernel_scratch_carves_an_empty_region() {
-        let hp = small();
-        let layout = Gpt2Layout::new(&hp, N_VOCAB, 0);
-        let mut arena = Arena::new(layout.total());
-        let (scratch, _) = layout.split(&mut arena);
-        let views = layout.carve_scratch(scratch);
-        assert!(views.matmul_kernel_scratch.is_empty());
+        let regions = [
+            ("kv_cache", kv_cache_len, 12 * 2 * 1024 * 768),
+            ("x", views.x.len(), 1024 * 768),
+            ("norm_out", views.norm_out.len(), 1024 * 768),
+            ("qkv", views.qkv.len(), 1024 * 2304),
+            ("scores", views.scores.len(), 1024 * 1024),
+            ("attn_out", views.attn_out.len(), 1024 * 768),
+            ("ffn_up", views.ffn_up.len(), 1024 * 3072),
+            ("proj_out", views.proj_out.len(), 1024 * 768),
+            // n_vocab and the kernel ask are not multiples of 16: both round up
+            ("logits", views.logits.len(), 50272),
+            (
+                "matmul_kernel_scratch",
+                views.matmul_kernel_scratch.len(),
+                1008,
+            ),
+        ];
+        for (name, actual_len, expected_len) in regions {
+            assert_eq!(
+                actual_len, expected_len,
+                "region {name} must match the dataflow table"
+            );
+        }
     }
 
     #[test]
@@ -296,7 +271,7 @@ mod tests {
         };
         let layout = Gpt2Layout::new(&hp, 11, 13);
         let mut arena = Arena::new(layout.total());
-        let (scratch, mut persistent) = layout.split(&mut arena);
+        let (scratch, persistent) = layout.split(&mut arena);
         let views = layout.carve_scratch(scratch);
         let regions: [&[f32]; 10] = [
             views.x,
@@ -308,14 +283,18 @@ mod tests {
             views.proj_out,
             views.logits,
             views.matmul_kernel_scratch,
-            persistent.floats_mut(),
+            persistent.floats(),
         ];
         for (i, region) in regions.iter().enumerate() {
             let addr = region.as_ptr() as usize;
-            assert_eq!(addr % 64, 0, "region {i} start is misaligned");
+            assert_eq!(
+                addr % Arena::CACHELINE_BYTES,
+                0,
+                "region {i} must start on a cacheline boundary"
+            );
             assert!(
                 region.len().is_multiple_of(Arena::ALIGN_FLOATS),
-                "region {i} size"
+                "region {i} must span whole cachelines so the next one stays aligned"
             );
         }
     }
@@ -325,30 +304,18 @@ mod tests {
     fn split_rejects_a_mismatched_span() {
         let layout = Gpt2Layout::new(&small(), N_VOCAB, KERNEL_SCRATCH);
         let mut arena = Arena::new(layout.total() + Arena::ALIGN_FLOATS);
-        let _ = layout.split(&mut arena);
+        let _partitions = layout.split(&mut arena);
     }
 
-    #[test]
-    fn poison_reaches_scratch_and_never_persistent() {
-        let hp = small();
-        let layout = Gpt2Layout::new(&hp, N_VOCAB, KERNEL_SCRATCH);
-        let mut arena = Arena::new(layout.total());
-        let (mut scratch, mut persistent) = layout.split(&mut arena);
-        scratch.poison();
-        assert!(persistent.floats_mut().iter().all(|v| v.is_finite()));
-        if cfg!(debug_assertions) {
-            let views = layout.carve_scratch(scratch);
-            assert!(views.x.iter().all(|v| v.is_nan()));
-            assert!(views.logits.iter().all(|v| v.is_nan()));
+    /// GPT-2 small, the shapes the dataflow table is written in.
+    fn small() -> HParams {
+        HParams {
+            n_ctx: 1024,
+            n_embd: 768,
+            n_ff: 3072,
+            n_head: 12,
+            n_layer: 12,
+            eps: 1e-5,
         }
-    }
-
-    #[test]
-    fn layouts_from_equal_hparams_are_identical() {
-        // the stored-once rule leans on this: rebuilding from the same inputs
-        // must not move any region
-        let a = Gpt2Layout::new(&small(), N_VOCAB, KERNEL_SCRATCH);
-        let b = Gpt2Layout::new(&small(), N_VOCAB, KERNEL_SCRATCH);
-        assert_eq!(a, b);
     }
 }

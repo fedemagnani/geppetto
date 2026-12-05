@@ -19,7 +19,10 @@ pub use neon::MatMulNtNeonTiled;
 pub use packed::{MatMulNtPackedNeon, PackedPanels};
 pub use tiled::{MatMulNtTiled, MatMulNtTiledFma, MatMulNtTiledUnfused};
 
-use crate::tensor::{TensorView, TensorViewMut, WeightTensor};
+use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};
+
+/// f32 lanes in one 128-bit NEON vector.
+const FLOATS_IN_VECTOR: usize = 4;
 
 /// A matmul_nt implementation in the weight convention of [`matmul_nt`]: `a` is
 /// `[m, k]` activations, `b` is a `[n, k]` weight (`n` output features, each
@@ -72,4 +75,19 @@ pub trait MatmulNtKernel {
     ///
     /// [`scratch_len`]: MatmulNtKernel::scratch_len
     fn matmul_nt(&self, a: TensorView, b: &Self::Weights, out: TensorViewMut, scratch: &mut [f32]);
+}
+
+/// Asserts the [`MatmulNtKernel`] shape contract: `a` is `[m, k]`, `b` is `[n, k]`, `out` is `[m, n]`.
+fn assert_matmul_nt_shapes(a: Shape, b: Shape, out: Shape) {
+    let (m, k, n) = (a.rows(), a.cols(), b.rows());
+    assert_eq!(
+        k,
+        b.cols(),
+        "matmul_nt: contracted dim mismatch, {a} vs {b}"
+    );
+    let want_out = Shape::new(m, n);
+    assert_eq!(
+        out, want_out,
+        "matmul_nt: out must be {want_out}, got {out}"
+    );
 }

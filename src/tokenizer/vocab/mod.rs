@@ -101,11 +101,6 @@ impl Vocab {
         self.text_tokenid_bmap.token(id)
     }
 
-    /// The id of a mapped-space token string.
-    pub fn text_to_id(&self, text: &str) -> Option<TokenId> {
-        self.text_tokenid_bmap.id(text)
-    }
-
     /// The id of a byte's single-character token. Infallible: coverage of
     /// all 256 bytes is checked at construction.
     pub const fn byte_to_id(&self, byte: u8) -> TokenId {
