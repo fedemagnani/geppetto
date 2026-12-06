@@ -1,6 +1,8 @@
-mod tables;
+mod metadata_table;
+mod table;
 
-pub use tables::{DuplicateKey, MetadataTable, Table};
+pub use metadata_table::MetadataTable;
+pub use table::{DuplicateKey, Table};
 
 use std::path::Path;
 
