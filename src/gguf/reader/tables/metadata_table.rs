@@ -1,5 +1,5 @@
 use super::table::{DuplicateKey, Table};
-use crate::gguf::{ArrayValue, GgufError, Value};
+use crate::gguf::{GgufError, Value};
 
 /// Stores GGUF metadata in a [`Table`], mapping duplicate keys to [`GgufError::DuplicateKey`].
 #[derive(Debug, Default)]
@@ -44,40 +44,22 @@ impl MetadataTable {
         self.get_typed(key, "u32", Value::as_u32)
     }
 
-    pub fn get_u64(&self, key: &str) -> Result<u64, GgufError> {
-        self.get_typed(key, "u64", Value::as_u64)
-    }
-
-    pub fn get_i32(&self, key: &str) -> Result<i32, GgufError> {
-        self.get_typed(key, "i32", Value::as_i32)
-    }
-
     pub fn get_f32(&self, key: &str) -> Result<f32, GgufError> {
         self.get_typed(key, "f32", Value::as_f32)
-    }
-
-    pub fn get_bool(&self, key: &str) -> Result<bool, GgufError> {
-        self.get_typed(key, "bool", Value::as_bool)
     }
 
     pub fn get_str(&self, key: &str) -> Result<&str, GgufError> {
         self.get_typed(key, "string", Value::as_str)
     }
 
+    /// Gets a key's string array, reporting the element type on mismatch.
     pub fn get_arr_str(&self, key: &str) -> Result<&[String], GgufError> {
-        self.get_arr_typed(key, "string array", ArrayValue::as_str_slice)
-    }
-
-    pub fn get_arr_u32(&self, key: &str) -> Result<&[u32], GgufError> {
-        self.get_arr_typed(key, "u32 array", ArrayValue::as_u32_slice)
-    }
-
-    pub fn get_arr_i32(&self, key: &str) -> Result<&[i32], GgufError> {
-        self.get_arr_typed(key, "i32 array", ArrayValue::as_i32_slice)
-    }
-
-    pub fn get_arr_f32(&self, key: &str) -> Result<&[f32], GgufError> {
-        self.get_arr_typed(key, "f32 array", ArrayValue::as_f32_slice)
+        let array = self.get_typed(key, "array", Value::as_array)?;
+        array.as_str_slice().ok_or_else(|| GgufError::TypeMismatch {
+            key: key.into(),
+            expected: "string array",
+            found: array.elem_type(),
+        })
     }
 
     /// Gets a key's value converted to `T`, with a typed error for each failure.
@@ -94,21 +76,6 @@ impl MetadataTable {
             key: key.into(),
             expected,
             found: value.value_type(),
-        })
-    }
-
-    /// Gets a key's array value converted to `T`, reporting the element type on mismatch.
-    fn get_arr_typed<'a, T>(
-        &'a self,
-        key: &str,
-        expected: &'static str,
-        convert_array: impl Fn(&'a ArrayValue) -> Option<T>,
-    ) -> Result<T, GgufError> {
-        let array = self.get_typed(key, "array", Value::as_array)?;
-        convert_array(array).ok_or_else(|| GgufError::TypeMismatch {
-            key: key.into(),
-            expected,
-            found: array.elem_type(),
         })
     }
 

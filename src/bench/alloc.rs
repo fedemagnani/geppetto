@@ -39,24 +39,11 @@ pub struct AllocStats {
 }
 
 impl AllocStats {
-    /// Read the totals now, `None` when [`CountingAllocator`] is not the global allocator.
-    pub fn now() -> Option<AllocStats> {
-        let is_uncounted = !is_installed();
-        if is_uncounted {
-            return None;
-        }
+    /// Read the counters now; they stay zero unless [`CountingAllocator`] is the global allocator.
+    pub fn now() -> AllocStats {
         let count = ALLOC_COUNT.load(Ordering::Relaxed);
         let bytes = ALLOC_BYTES.load(Ordering::Relaxed);
-        let stats = AllocStats { count, bytes };
-        Some(stats)
-    }
-
-    /// Count the totals accumulated since the `before` snapshot, `None` when allocations are not counted.
-    pub fn since_snapshot(before: Option<AllocStats>) -> Option<AllocStats> {
-        let before = before?;
-        let now = AllocStats::now()?;
-        let accumulated = now.since(before);
-        Some(accumulated)
+        AllocStats { count, bytes }
     }
 
     /// Count the totals accumulated since `earlier`, saturating at zero.
@@ -80,22 +67,22 @@ mod tests {
     fn counter_counts_allocs_and_moving_reallocs_but_not_deallocs() {
         let small = Layout::from_size_align(64, 8).expect("valid layout");
         let grown = Layout::from_size_align(256, 8).expect("valid layout");
-        let before_alloc = AllocStats::now().expect("counting allocator compiled in");
+        let before_alloc = AllocStats::now();
 
         // SAFETY: a non-zero-sized layout.
         let ptr = unsafe { CountingAllocator.alloc(small) };
         let is_allocated = !ptr.is_null();
         assert!(is_allocated, "allocation failed");
-        let after_alloc = AllocStats::now().expect("counting allocator compiled in");
+        let after_alloc = AllocStats::now();
         let grown_size = grown.size();
         // SAFETY: `ptr` came from `alloc` with `small`.
         let grown_ptr = unsafe { CountingAllocator.realloc(ptr, small, grown_size) };
         let is_reallocated = !grown_ptr.is_null();
         assert!(is_reallocated, "reallocation failed");
-        let after_realloc = AllocStats::now().expect("counting allocator compiled in");
+        let after_realloc = AllocStats::now();
         // SAFETY: `grown_ptr` came from `realloc` to `grown.size()`.
         unsafe { CountingAllocator.dealloc(grown_ptr, grown) };
-        let after_dealloc = AllocStats::now().expect("counting allocator compiled in");
+        let after_dealloc = AllocStats::now();
 
         let alloc_delta = after_alloc.since(before_alloc);
         let realloc_delta = after_realloc.since(after_alloc);

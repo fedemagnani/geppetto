@@ -2,6 +2,7 @@
 
 use crate::gguf::{ArrayValue, MAGIC, MetadataTable, Value, ValueType};
 
+/// Holds one tensor to serialize: its table entry and its raw data.
 struct FixtureTensor {
     name: String,
     dims: Vec<u64>,
@@ -13,6 +14,7 @@ struct FixtureTensor {
 
 const SUPPORTED_VERSION: u32 = 3;
 
+/// Builds GGUF bytes from metadata and tensors, padding offsets to the alignment like a real writer.
 pub struct FixtureBuilder {
     alignment: Option<u32>,
     kvs: Vec<(String, Value)>,

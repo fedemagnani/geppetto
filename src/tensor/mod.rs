@@ -15,7 +15,7 @@ pub mod test;
 pub use activation::{gelu, softmax_causal};
 pub use dtype::DType;
 pub use error::TensorError;
-pub use ops::mul::matmul_nt::{MatMulNtKernel, matmul_nt};
+pub use ops::mul::matmul_nt::{MatMulNtKernel, matmul_nt_naive};
 pub use ops::{add, matmul_nn_causal};
 pub use shape::Shape;
 pub use view::{TensorView, TensorViewMut};

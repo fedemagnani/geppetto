@@ -3,7 +3,7 @@ use crate::tensor::{TensorView, TensorViewMut};
 use super::{DotProduct, MatMulNtDot, matmul_nt_dot};
 
 /// Computes matmul_nt `out[i, j] = dot(a row i, b row j)` on raw views, in the GGUF `[n, k]` weight convention.
-pub fn matmul_nt(a: TensorView, b: TensorView, out: TensorViewMut) {
+pub fn matmul_nt_naive(a: TensorView, b: TensorView, out: TensorViewMut) {
     matmul_nt_dot::<DotProductNaive>(a, b, out);
 }
 

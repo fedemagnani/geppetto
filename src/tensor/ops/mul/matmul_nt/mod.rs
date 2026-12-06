@@ -10,7 +10,7 @@ mod tests;
 
 pub use dot::{
     DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductAutoVec, DotProductNaive,
-    MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtDot, MatMulNtNaive, matmul_nt,
+    MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtDot, MatMulNtNaive, matmul_nt_naive,
 };
 pub use neon::MatMulNtNeonTiled;
 pub use packed::{MatMulNtPackedNeon, PackedPanels};
@@ -27,13 +27,13 @@ pub trait MatMulNtKernel {
     type Weights;
 
     /// Packs a raw `[n, k]` weight into the kernel's format, once at model load.
-    fn pack(&self, b: WeightTensor) -> Self::Weights;
+    fn pack(b: WeightTensor) -> Self::Weights;
 
     /// Returns the scratch len in floats one `[m, k] @ [n, k]^T` call needs, 0 if none.
-    fn scratch_len(&self, m: usize, k: usize, n: usize) -> usize;
+    fn scratch_len(m: usize, k: usize, n: usize) -> usize;
 
     /// Computes the matmul_nt `out = a @ b^T` with at least [`scratch_len`](MatMulNtKernel::scratch_len) floats of write-before-read scratch, allocating nothing.
-    fn matmul_nt(&self, a: TensorView, b: &Self::Weights, out: TensorViewMut, scratch: &mut [f32]);
+    fn matmul_nt(a: TensorView, b: &Self::Weights, out: TensorViewMut, scratch: &mut [f32]);
 }
 
 /// Asserts the [`MatMulNtKernel`] shape contract: `a` is `[m, k]`, `b` is `[n, k]`, `out` is `[m, n]`.

@@ -1,4 +1,4 @@
-use crate::tensor::test::{Rng, assert_close, matmul_vec};
+use crate::tensor::test::{Rng, assert_close, reference_matmul_nt};
 use crate::tensor::{Shape, TensorView, TensorViewMut, matmul_nn_causal};
 
 #[test]
@@ -39,7 +39,7 @@ fn matmul_nn_agrees_with_matmul_nt_on_the_transposed_operand() {
             v_transposed[c * k + r] = v[r * n + c];
         }
     }
-    let expected = matmul_vec(&probs, &v_transposed, m, k, n);
+    let expected = reference_matmul_nt(&probs, &v_transposed, m, k, n);
 
     let mut out = vec![0.0f32; m * n];
     let n_past_covering_all_of_k = k;

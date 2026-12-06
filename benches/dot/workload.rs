@@ -3,7 +3,7 @@
 use std::hint::black_box;
 use std::marker::PhantomData;
 
-use geppetto::bench::{SampleBudget, Samples, TimedCall};
+use geppetto::bench::{SampleBudget, Samples};
 use geppetto::tensor::ops::mul::matmul_nt::DotProduct;
 use geppetto::tensor::test::Rng;
 
@@ -31,8 +31,7 @@ impl<D: DotProduct> DotWorkload<D> {
 
     /// Samples the dot batch under `budget`, consuming the workload.
     pub fn compute_samples(self, budget: SampleBudget) -> Samples {
-        let mut timed = TimedCall::new(|| self.run_dot_batch());
-        timed.sample(budget)
+        budget.sample(|| self.run_dot_batch())
     }
 
     /// Runs one batch of dots black-boxed on both sides, so the compiler can neither hoist nor fold them.

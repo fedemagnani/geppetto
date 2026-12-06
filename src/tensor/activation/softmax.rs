@@ -61,10 +61,10 @@ mod tests {
     fn hand_computed_distribution() {
         let out = softmax_row(&[1.0, 2.0, 3.0]);
         let expected = [0.090_030_57, 0.244_728_47, 0.665_240_96];
-        for (o, e) in out.iter().zip(expected) {
+        for (got, want) in out.iter().zip(expected) {
             assert!(
-                (o - e).abs() < 1e-6,
-                "softmax([1, 2, 3]) gave {o}, expected {e}"
+                (got - want).abs() < 1e-6,
+                "softmax([1, 2, 3]) gave {got}, expected {want}"
             );
         }
     }
@@ -73,10 +73,10 @@ mod tests {
     fn large_logits_do_not_overflow() {
         let small = softmax_row(&[1.0, 2.0, 3.0]);
         let past_exp_overflow = softmax_row(&[101.0, 102.0, 103.0]);
-        for (s, l) in small.iter().zip(&past_exp_overflow) {
+        for (small_p, overflow_p) in small.iter().zip(&past_exp_overflow) {
             assert!(
-                (s - l).abs() < 1e-6,
-                "{s} vs {l}: softmax must subtract the row max before exp"
+                (small_p - overflow_p).abs() < 1e-6,
+                "{small_p} vs {overflow_p}: softmax must subtract the row max before exp"
             );
         }
     }

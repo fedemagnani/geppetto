@@ -1,7 +1,7 @@
 use std::fmt::{self, Write as _};
 
 use crate::bench::alloc;
-use crate::bench::{Environment, Samples, Scenario, ScenarioResult, peak_rss_bytes};
+use crate::bench::{Environment, Samples, ScenarioResult};
 
 const STRING_WRITE_NEVER_FAILS: &str = "writing into a String never fails";
 
@@ -11,6 +11,8 @@ pub struct Report {
     pub model: String,
     pub model_bytes: u64,
     pub results: Vec<ScenarioResult>,
+    /// Seconds to open the file and build the model, `None` when not measured.
+    pub load_seconds: Option<Samples>,
     pub peak_rss_bytes: Option<u64>,
 }
 
@@ -20,15 +22,21 @@ impl Report {
         model: String,
         model_bytes: u64,
         results: Vec<ScenarioResult>,
+        peak_rss_bytes: Option<u64>,
     ) -> Report {
-        let peak_rss_bytes = peak_rss_bytes();
         Report {
             environment,
             model,
             model_bytes,
             results,
+            load_seconds: None,
             peak_rss_bytes,
         }
+    }
+
+    pub fn with_load_seconds(mut self, load_seconds: Samples) -> Report {
+        self.load_seconds = Some(load_seconds);
+        self
     }
 
     pub fn to_text(&self) -> String {
@@ -87,51 +95,26 @@ impl Report {
         writeln!(out, "{separator}")?;
 
         for result in &self.results {
-            let scenario = result.scenario;
-            let scenario_label = scenario.to_string();
-            if scenario == Scenario::Load {
-                let seconds = result.seconds();
-                self.write_row(out, &scenario_label, "s", &seconds)?;
-                continue;
-            }
-
+            let scenario_label = result.scenario.to_string();
             let per_second = result.tokens_per_second();
             let millis_per_token = result.millis_per_token();
-            self.write_row(out, &scenario_label, "tok/s", &per_second)?;
-            self.write_row(out, "  latency", "ms/tok", &millis_per_token)?;
+            write_row(out, &scenario_label, &per_second, 1, " tok/s")?;
+            write_row(out, "  latency", &millis_per_token, 2, " ms")?;
 
             if let Some(allocs_per_forward) = result.allocs_per_forward() {
-                self.write_row(out, "  allocs", "/fwd", &allocs_per_forward)?;
+                write_row(out, "  allocs", &allocs_per_forward, 0, "")?;
             }
             if let Some(bytes_per_forward) = result.bytes_per_forward() {
-                self.write_row(out, "  alloc bytes", "B/fwd", &bytes_per_forward)?;
+                write_row(out, "  alloc bytes", &bytes_per_forward, 0, " B")?;
             }
             let scenario_peak_rss_bytes = result.peak_rss_bytes();
             let peak_rss = megabytes_or_unknown(scenario_peak_rss_bytes);
             writeln!(out, "{:<18} {:>7} {:>12}", "  peak RSS", "", peak_rss)?;
         }
+        if let Some(load_seconds) = &self.load_seconds {
+            write_row(out, "load", load_seconds, 3, " s")?;
+        }
         writeln!(out)
-    }
-
-    fn write_row(
-        &self,
-        out: &mut String,
-        label: &str,
-        unit: &str,
-        samples: &Samples,
-    ) -> fmt::Result {
-        let n_samples = samples.len();
-        let median = samples.median();
-        let p10 = samples.percentile(0.10);
-        let p90 = samples.percentile(0.90);
-        let median_text = format_value(median, unit);
-        let p10_text = format_value(p10, unit);
-        let p90_text = format_value(p90, unit);
-        let spread_percent = samples.relative_spread() * 100.0;
-        writeln!(
-            out,
-            "{label:<18} {n_samples:>7} {median_text:>12} {p10_text:>12} {p90_text:>12} {spread_percent:>7.1}%",
-        )
     }
 
     fn write_summary(&self, out: &mut String) -> fmt::Result {
@@ -197,9 +180,45 @@ impl Report {
             write_scenario_json(out, result)?;
         }
         writeln!(out)?;
-        writeln!(out, "  ]")?;
+        writeln!(out, "  ],")?;
+        let load = self
+            .load_seconds
+            .as_ref()
+            .map_or_else(|| "null".into(), load_json);
+        writeln!(out, "  \"load\": {load}")?;
         writeln!(out, "}}")
     }
+}
+
+/// Writes one table row of `samples`, each statistic at `decimals` places followed by `suffix`.
+fn write_row(
+    out: &mut String,
+    label: &str,
+    samples: &Samples,
+    decimals: usize,
+    suffix: &str,
+) -> fmt::Result {
+    let n_samples = samples.n_samples();
+    let median = samples.median();
+    let p10 = samples.percentile(0.10);
+    let p90 = samples.percentile(0.90);
+    let median_text = format!("{median:.decimals$}{suffix}");
+    let p10_text = format!("{p10:.decimals$}{suffix}");
+    let p90_text = format!("{p90:.decimals$}{suffix}");
+    let spread_percent = samples.relative_spread() * 100.0;
+    writeln!(
+        out,
+        "{label:<18} {n_samples:>7} {median_text:>12} {p10_text:>12} {p90_text:>12} {spread_percent:>7.1}%",
+    )
+}
+
+fn load_json(load_seconds: &Samples) -> String {
+    let n_samples = load_seconds.n_samples();
+    let seconds_median = load_seconds.median();
+    let relative_spread = load_seconds.relative_spread();
+    format!(
+        "{{\"samples\": {n_samples}, \"seconds_median\": {seconds_median:.6}, \"relative_spread\": {relative_spread:.4}}}"
+    )
 }
 
 fn write_scenario_json(out: &mut String, result: &ScenarioResult) -> fmt::Result {
@@ -209,7 +228,7 @@ fn write_scenario_json(out: &mut String, result: &ScenarioResult) -> fmt::Result
     let name = json_string_literal(&scenario_label);
     let kind = json_string_literal(scenario.key());
     let cache_depth = scenario.cache_depth();
-    let n_samples = result.samples();
+    let n_samples = result.n_samples();
     let seconds_median = seconds.median();
     write!(out, "    {{")?;
     write!(out, "\"name\": {name}, ")?;
@@ -218,32 +237,30 @@ fn write_scenario_json(out: &mut String, result: &ScenarioResult) -> fmt::Result
     write!(out, "\"samples\": {n_samples}, ")?;
     write!(out, "\"seconds_median\": {seconds_median:.6}, ")?;
 
-    if scenario != Scenario::Load {
-        let per_second = result.tokens_per_second();
-        let per_second_median = per_second.median();
-        let per_second_p10 = per_second.percentile(0.10);
-        let per_second_p90 = per_second.percentile(0.90);
-        let millis_per_token = result.millis_per_token();
-        let millis_per_token_median = millis_per_token.median();
-        write!(out, "\"tok_per_s_median\": {per_second_median:.4}, ")?;
-        write!(out, "\"tok_per_s_p10\": {per_second_p10:.4}, ")?;
-        write!(out, "\"tok_per_s_p90\": {per_second_p90:.4}, ")?;
-        write!(
-            out,
-            "\"ms_per_token_median\": {millis_per_token_median:.4}, "
-        )?;
-        if let Some(allocs_per_forward) = result.allocs_per_forward() {
-            let median = allocs_per_forward.median();
-            write!(out, "\"allocs_per_forward_median\": {median:.1}, ")?;
-        }
-        if let Some(bytes_per_forward) = result.bytes_per_forward() {
-            let median = bytes_per_forward.median();
-            write!(out, "\"alloc_bytes_per_forward_median\": {median:.0}, ")?;
-        }
-        let scenario_peak_rss_bytes = result.peak_rss_bytes();
-        let peak_rss_bytes = or_null(scenario_peak_rss_bytes);
-        write!(out, "\"peak_rss_bytes\": {peak_rss_bytes}, ")?;
+    let per_second = result.tokens_per_second();
+    let per_second_median = per_second.median();
+    let per_second_p10 = per_second.percentile(0.10);
+    let per_second_p90 = per_second.percentile(0.90);
+    let millis_per_token = result.millis_per_token();
+    let millis_per_token_median = millis_per_token.median();
+    write!(out, "\"tok_per_s_median\": {per_second_median:.4}, ")?;
+    write!(out, "\"tok_per_s_p10\": {per_second_p10:.4}, ")?;
+    write!(out, "\"tok_per_s_p90\": {per_second_p90:.4}, ")?;
+    write!(
+        out,
+        "\"ms_per_token_median\": {millis_per_token_median:.4}, "
+    )?;
+    if let Some(allocs_per_forward) = result.allocs_per_forward() {
+        let median = allocs_per_forward.median();
+        write!(out, "\"allocs_per_forward_median\": {median:.1}, ")?;
     }
+    if let Some(bytes_per_forward) = result.bytes_per_forward() {
+        let median = bytes_per_forward.median();
+        write!(out, "\"alloc_bytes_per_forward_median\": {median:.0}, ")?;
+    }
+    let scenario_peak_rss_bytes = result.peak_rss_bytes();
+    let peak_rss_bytes = or_null(scenario_peak_rss_bytes);
+    write!(out, "\"peak_rss_bytes\": {peak_rss_bytes}, ")?;
     let relative_spread = seconds.relative_spread();
     write!(out, "\"relative_spread\": {relative_spread:.4}}}")
 }
@@ -288,17 +305,6 @@ fn or_null(value: Option<impl ToString>) -> String {
     value.map_or_else(|| "null".into(), |value| value.to_string())
 }
 
-fn format_value(value: f64, unit: &str) -> String {
-    match unit {
-        "tok/s" => format!("{value:.1} tok/s"),
-        "ms/tok" => format!("{value:.2} ms"),
-        "s" => format!("{value:.3} s"),
-        "/fwd" => format!("{value:.0}"),
-        "B/fwd" => format!("{:.1} KB", value / 1024.0),
-        _unknown_unit => format!("{value:.3}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,7 +314,7 @@ mod tests {
         let environment = debug_environment();
         let model = "none.gguf".to_string();
         let no_results = Vec::new();
-        let report = Report::new(environment, model, 0, no_results);
+        let report = Report::new(environment, model, 0, no_results, None);
         let text = report.to_text();
         let has_warning_banner = text.contains("NOT KPI grade");
         assert!(
@@ -322,7 +328,7 @@ mod tests {
         let environment = debug_environment();
         let model = "model.gguf".to_string();
         let no_results = Vec::new();
-        let report = Report::new(environment, model, 1234, no_results);
+        let report = Report::new(environment, model, 1234, no_results, None);
         let json = report.to_json();
 
         let open_braces = json.matches('{').count();

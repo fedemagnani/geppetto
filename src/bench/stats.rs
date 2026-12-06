@@ -56,12 +56,8 @@ impl Samples {
         self.mad() / median
     }
 
-    pub fn len(&self) -> usize {
+    pub fn n_samples(&self) -> usize {
         self.sorted.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.sorted.is_empty()
     }
 }
 

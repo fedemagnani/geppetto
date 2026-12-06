@@ -10,8 +10,8 @@ pub(crate) mod test;
 
 pub use error::GgufError;
 pub use reader::{GgufFile, MetadataTable, Table};
+pub(crate) use tensor_info::MAX_DIMS;
 pub use tensor_info::TensorInfo;
-pub(crate) use tensor_info::{MAX_DIMS, MAX_NAME_LEN};
 pub use value::{ArrayValue, Value, ValueType};
 
 pub(crate) const MAGIC: [u8; 4] = *b"GGUF";

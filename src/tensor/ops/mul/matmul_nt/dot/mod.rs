@@ -6,7 +6,7 @@ mod naive;
 pub use autovec::{
     DotAutoVecFma, DotAutoVecUnfused, DotProductAutoVec, MatMulNtAutoVecFma, MatMulNtAutoVecUnfused,
 };
-pub use naive::{DotProductNaive, MatMulNtNaive, matmul_nt};
+pub use naive::{DotProductNaive, MatMulNtNaive, matmul_nt_naive};
 
 use std::marker::PhantomData;
 
@@ -27,15 +27,15 @@ pub struct MatMulNtDot<D> {
 impl<D: DotProduct> MatMulNtKernel for MatMulNtDot<D> {
     type Weights = WeightTensor;
 
-    fn pack(&self, b: WeightTensor) -> WeightTensor {
+    fn pack(b: WeightTensor) -> WeightTensor {
         b
     }
 
-    fn scratch_len(&self, _m: usize, _k: usize, _n: usize) -> usize {
+    fn scratch_len(_m: usize, _k: usize, _n: usize) -> usize {
         0
     }
 
-    fn matmul_nt(&self, a: TensorView, b: &WeightTensor, out: TensorViewMut, _scratch: &mut [f32]) {
+    fn matmul_nt(a: TensorView, b: &WeightTensor, out: TensorViewMut, _scratch: &mut [f32]) {
         let b_view = b.view();
         matmul_nt_dot::<D>(a, b_view, out);
     }

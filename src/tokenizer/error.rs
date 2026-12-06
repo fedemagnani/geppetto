@@ -1,6 +1,7 @@
 use crate::gguf::GgufError;
 use crate::tokenizer::TokenId;
 
+/// Enumerates the failures of building the vocab or encoding and decoding with it.
 #[derive(Debug, thiserror::Error)]
 pub enum TokenizerError {
     #[error(transparent)]

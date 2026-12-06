@@ -45,10 +45,10 @@ mod tests {
         let out = norm_vec(&[1.0, 2.0, 3.0, 4.0], 1, 4, &[1.0; 4], &[0.0; 4]);
         // mean 2.5, population var 1.25, std ~1.118034
         let expected = [-1.341_641, -0.447_214, 0.447_214, 1.341_641];
-        for (o, e) in out.iter().zip(expected) {
+        for (got, want) in out.iter().zip(expected) {
             assert!(
-                (o - e).abs() < 1e-5,
-                "{o} vs {e}: norm must use the population variance"
+                (got - want).abs() < 1e-5,
+                "{got} vs {want}: norm must use the population variance"
             );
         }
     }
@@ -64,10 +64,10 @@ mod tests {
             &[10.0, -10.0],
         );
         let expected = [8.0, -7.0, 8.0, -7.0];
-        for (o, e) in out.iter().zip(expected) {
+        for (got, want) in out.iter().zip(expected) {
             assert!(
-                (o - e).abs() < 1e-5,
-                "{o} vs {e}: each row is normalized on its own stats, then * weight + bias"
+                (got - want).abs() < 1e-5,
+                "{got} vs {want}: each row is normalized on its own stats, then * weight + bias"
             );
         }
     }

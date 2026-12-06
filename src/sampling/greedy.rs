@@ -1,5 +1,4 @@
-use crate::sampling::candidates::validate_logits;
-use crate::sampling::{Sampler, SamplingError};
+use crate::sampling::{Sampler, SamplingError, validate_logits};
 use crate::tokenizer::TokenId;
 
 /// Take the greedy pick: the highest logit, the first one winning a tie.

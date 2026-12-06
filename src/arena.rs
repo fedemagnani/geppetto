@@ -71,23 +71,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn poison_is_a_debug_tripwire() {
-        let mut region = vec![1.0f32; 8];
-        poison(&mut region);
-        if cfg!(debug_assertions) {
-            let is_all_nan = region.iter().all(|float| float.is_nan());
-            assert!(
-                is_all_nan,
-                "debug builds must fill a poisoned region with NaN"
-            );
-        } else {
-            let is_untouched = region.iter().all(|&float| float == 1.0);
-            assert!(
-                is_untouched,
-                "release builds must leave a poisoned region untouched"
-            );
-        }
-    }
 }

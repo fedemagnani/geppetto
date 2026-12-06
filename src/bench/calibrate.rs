@@ -1,6 +1,8 @@
-//! Turn a wall-clock budget into a sample count.
+//! Sample a timed call under a wall-clock budget.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::bench::Samples;
 
 /// Budget samples as `clamp(target / once, min_samples, max_samples)` for a call measured to take `once`.
 #[derive(Debug, Clone, Copy)]
@@ -25,13 +27,30 @@ impl SampleBudget {
         }
     }
 
+    /// Sample `call` as often as the budget allows, the calibration run doubling as warmup.
+    pub fn sample(&self, mut call: impl FnMut()) -> Samples {
+        let calibration_duration = measure(&mut call);
+        let num_iterations = self.num_iterations(calibration_duration);
+        let times = (0..num_iterations)
+            .map(|_iteration| measure(&mut call).as_secs_f64())
+            .collect();
+        Samples::new(times)
+    }
+
     /// Count the iterations of a call taking `once` that fit `target`, a zero `once` saturating to `max_samples`.
-    pub fn num_iterations(&self, once: Duration) -> usize {
+    fn num_iterations(&self, once: Duration) -> usize {
         let target_seconds = self.target.as_secs_f64();
         let once_seconds = once.as_secs_f64();
         let affordable_iterations = (target_seconds / once_seconds) as usize;
         affordable_iterations.clamp(self.min_samples, self.max_samples)
     }
+}
+
+/// Measure the wall-clock duration of one call.
+fn measure(call: &mut impl FnMut()) -> Duration {
+    let started = Instant::now();
+    call();
+    started.elapsed()
 }
 
 #[cfg(test)]

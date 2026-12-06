@@ -4,7 +4,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use geppetto::bench::{BenchError, Environment, Harness, Report, Scenario};
+use geppetto::bench::{BenchError, Environment, Harness, Report, Scenario, peak_rss_bytes};
+
+/// Counts load samples: each one maps and packs a whole model.
+const LOAD_SAMPLES: usize = 3;
+
+/// Counts discarded load runs, warming the page cache.
+const LOAD_WARMUP: usize = 1;
 
 #[cfg(not(feature = "hotpath-alloc"))]
 #[global_allocator]
@@ -25,25 +31,33 @@ struct Cli {
     /// Emit machine-readable JSON instead of a table.
     #[arg(long)]
     json: bool,
-    /// One quick decode scenario, for checking the harness works.
+    /// One quick decode scenario and no load, for checking the harness works.
     #[arg(long)]
     quick: bool,
 }
 
+#[hotpath::main]
 fn main() -> ExitCode {
     let args = Cli::parse();
-    match measure_and_print_report(&args) {
-        Ok(()) => ExitCode::SUCCESS,
+    let report = match measure_report(&args) {
+        Ok(report) => report,
         Err(err) => {
             let model_path = args.model.display();
             eprintln!("bench: {model_path}: {err}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
-    }
+    };
+    let rendered = if args.json {
+        report.to_json()
+    } else {
+        report.to_text()
+    };
+    print!("{rendered}");
+    ExitCode::SUCCESS
 }
 
-#[hotpath::main]
-fn measure_and_print_report(args: &Cli) -> Result<(), BenchError> {
+/// Measures every selected scenario, then the model load on a full run, into one report.
+fn measure_report(args: &Cli) -> Result<Report, BenchError> {
     let environment = Environment::detect();
     let model_bytes = std::fs::metadata(&args.model).map_or(0, |metadata| metadata.len());
     let is_text_output = !args.json;
@@ -74,13 +88,31 @@ fn measure_and_print_report(args: &Cli) -> Result<(), BenchError> {
         results.push(result);
     }
 
-    let model_name = args.model.display().to_string();
-    let report = Report::new(environment, model_name, model_bytes, results);
-    let rendered = if args.json {
-        report.to_json()
+    let is_full_run = !args.quick;
+    let load_seconds = if is_full_run {
+        let samples = args.samples.unwrap_or(LOAD_SAMPLES);
+        let warmup = args.warmup.unwrap_or(LOAD_WARMUP);
+        if is_text_output {
+            eprintln!("  load: {warmup} warmup + {samples} samples ...");
+        }
+        let measured = harness.measure_load(samples, warmup)?;
+        Some(measured)
     } else {
-        report.to_text()
+        None
     };
-    print!("{rendered}");
-    Ok(())
+
+    let model_name = args.model.display().to_string();
+    let peak_rss_bytes = peak_rss_bytes();
+    let report = Report::new(
+        environment,
+        model_name,
+        model_bytes,
+        results,
+        peak_rss_bytes,
+    );
+    let report = match load_seconds {
+        Some(load_seconds) => report.with_load_seconds(load_seconds),
+        None => report,
+    };
+    Ok(report)
 }

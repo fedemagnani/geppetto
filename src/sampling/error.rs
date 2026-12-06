@@ -1,3 +1,4 @@
+/// Enumerates the failures of configuring a sampler or sampling from a row of logits.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum SamplingError {
     #[error("logits buffer is empty")]

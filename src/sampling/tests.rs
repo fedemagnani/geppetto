@@ -1,13 +1,12 @@
 use std::num::NonZeroUsize;
 
-use crate::sampling::{Greedy, Sampler, SamplingError, Stochastic, StochasticConfig};
+use crate::sampling::{Greedy, Sampler, SamplingError, Stochastic};
 
 #[test]
 fn draws_follow_the_probabilities() {
     let probs = [0.6f32, 0.3, 0.1];
     let logits = log_probs(&probs);
-    let untruncated = config(1.0, 0, 1.0, 2024);
-    let mut sampler = Stochastic::new(untruncated).unwrap();
+    let mut sampler = Stochastic::new(1.0, 2024).unwrap();
 
     const N_DRAWS: usize = 60_000;
     let mut counts = [0usize; 3];
@@ -28,8 +27,9 @@ fn draws_follow_the_probabilities() {
 #[test]
 fn draws_stay_within_the_top_k_then_top_p_survivors() {
     let logits = log_probs(&[0.4, 0.3, 0.2, 0.06, 0.04]);
-    let top_k_then_top_p = config(1.0, 3, 0.75, 5);
-    let mut sampler = Stochastic::new(top_k_then_top_p).unwrap();
+    let top_k = NonZeroUsize::new(3).expect("3 is non-zero");
+    let untruncated = Stochastic::new(1.0, 5).unwrap();
+    let mut sampler = untruncated.with_top_k(top_k).with_top_p(0.75).unwrap();
     let mut is_drawn = [false; 5];
     for _draw_index in 0..500 {
         let token = sampler.sample(&logits).unwrap();
@@ -46,8 +46,7 @@ fn draws_stay_within_the_top_k_then_top_p_survivors() {
 fn temperature_approaching_zero_converges_to_greedy() {
     let logits = [0.5, 2.0, 1.0, 1.9];
     let greedy_token = Greedy.sample(&logits).unwrap();
-    let near_zero_config = config(1e-6, 0, 1.0, 99);
-    let mut near_zero_temperature = Stochastic::new(near_zero_config).unwrap();
+    let mut near_zero_temperature = Stochastic::new(1e-6, 99).unwrap();
     for _draw_index in 0..64 {
         let token = near_zero_temperature.sample(&logits).unwrap();
         assert_eq!(
@@ -66,8 +65,7 @@ fn greedy_breaks_ties_toward_the_lowest_id() {
 #[test]
 fn invalid_logits_are_rejected() {
     let mut greedy = Greedy;
-    let untruncated = config(1.0, 0, 1.0, 0);
-    let mut stochastic = Stochastic::new(untruncated).unwrap();
+    let mut stochastic = Stochastic::new(1.0, 0).unwrap();
     let samplers: [&mut dyn Sampler; 2] = [&mut greedy, &mut stochastic];
     for sampler in samplers {
         let empty_error = sampler.sample(&[]).unwrap_err();
@@ -88,8 +86,7 @@ fn invalid_logits_are_rejected() {
 #[test]
 fn invalid_configs_are_rejected() {
     for bad_temperature in [0.0, -1.0, f32::NAN] {
-        let bad_config = config(bad_temperature, 0, 1.0, 0);
-        let error = Stochastic::new(bad_config).unwrap_err();
+        let error = Stochastic::new(bad_temperature, 0).unwrap_err();
         let is_temperature_rejected = matches!(
             error,
             SamplingError::InvalidTemperature(_rejected_temperature)
@@ -100,23 +97,13 @@ fn invalid_configs_are_rejected() {
         );
     }
     for bad_top_p in [-0.1, 1.5, f32::NAN] {
-        let bad_config = config(1.0, 0, bad_top_p, 0);
-        let error = Stochastic::new(bad_config).unwrap_err();
+        let untruncated = Stochastic::new(1.0, 0).unwrap();
+        let error = untruncated.with_top_p(bad_top_p).unwrap_err();
         let is_top_p_rejected = matches!(error, SamplingError::InvalidTopP(_rejected_top_p));
         assert!(
             is_top_p_rejected,
             "top_p {bad_top_p} must be rejected: it is a probability mass in [0, 1]"
         );
-    }
-}
-
-fn config(temperature: f32, top_k: usize, top_p: f32, seed: u64) -> StochasticConfig {
-    StochasticConfig {
-        temperature,
-        top_k,
-        top_p,
-        min_keep: NonZeroUsize::MIN,
-        seed,
     }
 }
 

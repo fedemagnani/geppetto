@@ -12,11 +12,10 @@ pub use stream::Utf8Stream;
 use crate::gpt2::{Gpt2Model, Gpt2State};
 use crate::sampling::Sampler;
 use crate::tensor::MatMulNtKernel;
-use crate::tensor::ops::mul::matmul_nt::MatMulNtPackedNeon;
 use crate::tokenizer::TokenId;
 
 /// Generates one sequence: owns its state and sampler, hides prefill vs decode, exposes the next token.
-pub struct Generator<'a, S: Sampler, K: MatMulNtKernel = MatMulNtPackedNeon> {
+pub struct Generator<'a, S: Sampler, K: MatMulNtKernel> {
     model: &'a Gpt2Model<K>,
     sampler: S,
     state: Gpt2State,
@@ -24,7 +23,6 @@ pub struct Generator<'a, S: Sampler, K: MatMulNtKernel = MatMulNtPackedNeon> {
     /// Tokens to feed on the next step: the whole prompt first, then the last sampled token.
     input: Vec<TokenId>,
     n_generated: usize,
-    stop_reason: Option<StopReason>,
 }
 
 impl<'a, S: Sampler, K: MatMulNtKernel> Generator<'a, S, K> {
@@ -55,7 +53,6 @@ impl<'a, S: Sampler, K: MatMulNtKernel> Generator<'a, S, K> {
             config,
             input,
             n_generated: 0,
-            stop_reason: None,
         })
     }
 
@@ -70,20 +67,8 @@ impl<'a, S: Sampler, K: MatMulNtKernel> Generator<'a, S, K> {
 
     /// Samples the next token, or returns `None` once generation has stopped (see [`Self::stop_reason`]).
     pub fn next_token(&mut self) -> Result<Option<TokenId>, GenerateError> {
-        let is_stopped = self.stop_reason.is_some();
+        let is_stopped = self.stop_reason().is_some();
         if is_stopped {
-            return Ok(None);
-        }
-        let is_max_tokens_reached = self.n_generated >= self.config.max_new_tokens;
-        if is_max_tokens_reached {
-            self.stop_reason = Some(StopReason::MaxTokens);
-            return Ok(None);
-        }
-        let n_ctx = self.model.hparams().n_ctx;
-        let n_kv_after_forward = self.state.n_past() + self.input.len();
-        let is_context_full = n_kv_after_forward > n_ctx;
-        if is_context_full {
-            self.stop_reason = Some(StopReason::ContextFull);
             return Ok(None);
         }
 
@@ -96,15 +81,30 @@ impl<'a, S: Sampler, K: MatMulNtKernel> Generator<'a, S, K> {
 
         let is_eos = self.config.eos == Some(token);
         if is_eos {
-            self.stop_reason = Some(StopReason::Eos);
             return Ok(None);
         }
         Ok(Some(token))
     }
 
-    /// Returns why generation stopped, or `None` while it can continue.
-    pub const fn stop_reason(&self) -> Option<StopReason> {
-        self.stop_reason
+    /// Derives why generation stopped from the counters, or `None` while it can continue.
+    pub fn stop_reason(&self) -> Option<StopReason> {
+        let has_generated = self.n_generated > 0;
+        let last_input = self.input.last().copied();
+        let is_eos_sampled = has_generated && last_input == self.config.eos;
+        if is_eos_sampled {
+            return Some(StopReason::Eos);
+        }
+        let is_max_tokens_reached = self.n_generated >= self.config.max_new_tokens;
+        if is_max_tokens_reached {
+            return Some(StopReason::MaxTokens);
+        }
+        let n_ctx = self.model.hparams().n_ctx;
+        let n_kv_after_forward = self.state.n_past() + self.input.len();
+        let is_context_full = n_kv_after_forward > n_ctx;
+        if is_context_full {
+            return Some(StopReason::ContextFull);
+        }
+        None
     }
 
     /// Returns the number of generated tokens, a consumed end-of-sequence token included.
@@ -120,17 +120,24 @@ impl<'a, S: Sampler, K: MatMulNtKernel> Generator<'a, S, K> {
 /// Configures when generation stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GenerationConfig {
-    pub max_new_tokens: usize,
+    max_new_tokens: usize,
     /// Token that ends generation; `None` runs to `max_new_tokens`.
-    pub eos: Option<TokenId>,
+    eos: Option<TokenId>,
 }
 
-impl Default for GenerationConfig {
-    fn default() -> GenerationConfig {
+impl GenerationConfig {
+    /// Stops after `max_new_tokens`, with no end-of-sequence token.
+    pub const fn new(max_new_tokens: usize) -> GenerationConfig {
         GenerationConfig {
-            max_new_tokens: 64,
+            max_new_tokens,
             eos: None,
         }
+    }
+
+    /// Also stops, consuming it, when `eos` is sampled.
+    pub const fn with_eos(mut self, eos: TokenId) -> GenerationConfig {
+        self.eos = Some(eos);
+        self
     }
 }
 

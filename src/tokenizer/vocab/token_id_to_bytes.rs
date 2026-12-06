@@ -39,4 +39,9 @@ impl TokenIdToBytes {
         let end = self.offsets[id as usize + 1];
         Some(&self.bytes[start..end])
     }
+
+    /// Counts the mapped tokens, one fewer than the offsets.
+    pub fn len(&self) -> usize {
+        self.offsets.len() - 1
+    }
 }

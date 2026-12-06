@@ -8,7 +8,7 @@ use clap::Parser;
 use geppetto::generate::{GenerationConfig, Generator, StopReason, Utf8Stream};
 use geppetto::gguf::GgufFile;
 use geppetto::gpt2::Gpt2Model;
-use geppetto::sampling::{Greedy, Sampler, Stochastic, StochasticConfig};
+use geppetto::sampling::{Greedy, Sampler, SamplingError, Stochastic};
 use geppetto::tokenizer::{TokenId, Tokenizer};
 
 /// Generate text with a GPT-2 GGUF model.
@@ -63,24 +63,35 @@ fn run(args: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         prompt_tokens.push(eos);
     }
 
+    let hparams = model.hparams();
+    let n_vocab = tokenizer.vocab().n_tokens();
+    eprintln!(
+        "model: {} layers, n_embd {}, n_ctx {}, vocab {n_vocab}",
+        hparams.n_layer, hparams.n_embd, hparams.n_ctx,
+    );
+    let n_prompt = prompt_tokens.len();
+    eprintln!("prompt: {n_prompt} tokens\n");
+    let mut stdout = std::io::stdout();
+    write!(stdout, "{}", args.prompt)?;
+    stdout.flush()?;
+
+    let token_limit = GenerationConfig::new(args.max_tokens);
     let is_eos_honored = !args.ignore_eos;
-    let stop_token = is_eos_honored.then_some(eos);
-    let config = GenerationConfig {
-        max_new_tokens: args.max_tokens,
-        eos: stop_token,
+    let config = if is_eos_honored {
+        token_limit.with_eos(eos)
+    } else {
+        token_limit
     };
     let is_greedy = args.temp <= 0.0;
     if is_greedy {
-        return stream_generation(args, &model, &tokenizer, &prompt_tokens, config, Greedy);
+        return stream_generation(&model, &tokenizer, &prompt_tokens, config, Greedy);
     }
-    let stochastic_config = args.stochastic_config();
-    let sampler = Stochastic::new(stochastic_config)?;
-    stream_generation(args, &model, &tokenizer, &prompt_tokens, config, sampler)
+    let sampler = args.stochastic_sampler()?;
+    stream_generation(&model, &tokenizer, &prompt_tokens, config, sampler)
 }
 
 /// Streams generated text to stdout as it is sampled, then reports throughput on stderr.
 fn stream_generation<S: Sampler>(
-    args: &Cli,
     model: &Gpt2Model,
     tokenizer: &Tokenizer,
     prompt_tokens: &[TokenId],
@@ -88,24 +99,10 @@ fn stream_generation<S: Sampler>(
     sampler: S,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut generator = Generator::new(model, sampler, config, prompt_tokens)?;
-
-    let hparams = model.hparams();
-    let n_vocab = model.weights().vocabulary_size();
-    eprintln!(
-        "model: {} layers, n_embd {}, n_ctx {}, vocab {n_vocab}",
-        hparams.n_layer, hparams.n_embd, hparams.n_ctx,
-    );
-    let n_prompt = prompt_tokens.len();
-    eprintln!("prompt: {n_prompt} tokens\n");
-
     let mut stdout = std::io::stdout();
-    write!(stdout, "{}", args.prompt)?;
-    stdout.flush()?;
-
     let mut stream = Utf8Stream::new();
     let mut complete_text = String::new();
     let mut token_bytes = Vec::new();
-    let mut n_generated = 0usize;
     let started = Instant::now();
 
     while let Some(token) = generator.next_token()? {
@@ -116,7 +113,6 @@ fn stream_generation<S: Sampler>(
 
         write!(stdout, "{complete_text}")?;
         stdout.flush()?;
-        n_generated += 1;
     }
     complete_text.clear();
     stream.finish(&mut complete_text);
@@ -131,6 +127,7 @@ fn stream_generation<S: Sampler>(
         Some(StopReason::ContextFull) => "context full",
         None => "unfinished",
     };
+    let n_generated = generator.n_generated();
     let per_second = n_generated as f64 / elapsed_secs.max(f64::EPSILON);
     eprintln!(
         "\n{n_generated} tokens in {elapsed_secs:.2}s ({per_second:.1} tok/s), stopped: {stop_reason_label}"
@@ -139,13 +136,16 @@ fn stream_generation<S: Sampler>(
 }
 
 impl Cli {
-    fn stochastic_config(&self) -> StochasticConfig {
-        StochasticConfig {
-            temperature: self.temp,
-            top_k: self.top_k,
-            top_p: self.top_p,
-            min_keep: NonZeroUsize::MIN,
-            seed: self.seed,
+    /// Builds the stochastic sampler; `--top-k 0` and `--top-p 1` disable their truncation.
+    fn stochastic_sampler(&self) -> Result<Stochastic, SamplingError> {
+        let mut sampler = Stochastic::new(self.temp, self.seed)?;
+        if let Some(top_k) = NonZeroUsize::new(self.top_k) {
+            sampler = sampler.with_top_k(top_k);
         }
+        let is_top_p_requested = self.top_p != 1.0;
+        if is_top_p_requested {
+            sampler = sampler.with_top_p(self.top_p)?;
+        }
+        Ok(sampler)
     }
 }

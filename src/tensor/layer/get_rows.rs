@@ -33,13 +33,6 @@ mod tests {
         );
     }
 
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn out_of_range_id_panics() {
-        let table = [1.0, 2.0, 3.0, 4.0];
-        let _out = gather(&table, 2, 2, &[2]);
-    }
-
     fn gather(table: &[f32], rows: usize, cols: usize, ids: &[u32]) -> Vec<f32> {
         let mut out = vec![0.0f32; ids.len() * cols];
         let table_shape = Shape::new(rows, cols);

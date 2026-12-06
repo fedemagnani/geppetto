@@ -7,8 +7,7 @@ use std::path::Path;
 use bytes::Bytes;
 
 use crate::gguf::{
-    ArrayValue, GgufError, MAGIC, MAX_ARRAY_ELEMENTS, MAX_DIMS, MAX_NAME_LEN, TensorInfo, Value,
-    ValueType,
+    ArrayValue, GgufError, MAGIC, MAX_ARRAY_ELEMENTS, MAX_DIMS, TensorInfo, Value, ValueType,
 };
 
 /// Parses a GGUF file eagerly into tables, keeping tensor data in the shared buffer for zero-copy access.
@@ -42,48 +41,12 @@ impl GgufFile {
             pos: 0,
         };
 
-        let magic: [u8; 4] = cursor.read_array()?;
-        let is_diff_magic = magic != MAGIC;
-        if is_diff_magic {
-            return Err(GgufError::BadMagic(magic));
-        }
-
-        let version = cursor.read_u32()?;
-        let is_unsupported_version = !(2..=3).contains(&version);
-        if is_unsupported_version {
-            return Err(GgufError::UnsupportedVersion(version));
-        }
-
+        let version = cursor.read_header()?;
         let n_tensors = cursor.read_u64()?;
         let n_kv = cursor.read_u64()?;
-
-        let max_preallocated_kvs = 1 << 10;
-        let metadata_capacity = usize::try_from(n_kv).unwrap_or(0).min(max_preallocated_kvs);
-        let mut metadata = MetadataTable::with_capacity(metadata_capacity);
-        for _kv_index in 0..n_kv {
-            let key = cursor.read_string()?;
-            let value = cursor.read_value(&key)?;
-            metadata.insert(key, value)?;
-        }
-
+        let metadata = cursor.read_metadata(n_kv)?;
         let alignment = metadata.alignment()?;
-
-        let max_preallocated_tensors = 1 << 13;
-        let tensors_capacity = usize::try_from(n_tensors)
-            .unwrap_or(0)
-            .min(max_preallocated_tensors);
-        let mut tensors = Table::with_capacity(tensors_capacity);
-        let mut required_data_len: Option<u64> = Some(0);
-        for _tensor_index in 0..n_tensors {
-            let tensor_info = cursor.read_tensor_info()?;
-            if let Some(expected_offset) = required_data_len {
-                required_data_len = tensor_info.end_offset(expected_offset, alignment)?;
-            }
-            let name = tensor_info.name.clone();
-            tensors
-                .insert(name, tensor_info)
-                .map_err(|DuplicateKey(name)| GgufError::DuplicateTensor(name))?;
-        }
+        let (tensors, required_data_len) = cursor.read_tensor_table(n_tensors, alignment)?;
 
         let data_offset = if n_tensors > 0 {
             // ceil(pos / alignment) * alignment
@@ -128,10 +91,10 @@ impl GgufFile {
             .nbytes()
             .ok_or_else(|| GgufError::UnsupportedTensorType {
                 name: name.into(),
-                type_id: info.type_id,
+                type_id: info.type_id(),
             })?;
         let offset =
-            usize::try_from(info.offset).map_err(|_overflow| tensor_out_of_bounds(name))?;
+            usize::try_from(info.offset()).map_err(|_overflow| tensor_out_of_bounds(name))?;
         let start = self
             .data_offset
             .checked_add(offset)
@@ -169,76 +132,73 @@ fn tensor_out_of_bounds(name: &str) -> GgufError {
     GgufError::TensorOutOfBounds { name: name.into() }
 }
 
+/// Reads little-endian GGUF primitives forward from `pos`, failing with the offset on a short read.
 struct Cursor<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Cursor<'a> {
-    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], GgufError> {
-        let unexpected_eof = || GgufError::UnexpectedEof {
-            offset: self.pos,
-            wanted: len,
-        };
-        let end = self.pos.checked_add(len).ok_or_else(unexpected_eof)?;
-        let bytes = self.data.get(self.pos..end).ok_or_else(unexpected_eof)?;
-        self.pos = end;
-        Ok(bytes)
-    }
-
-    fn read_array<const N: usize>(&mut self) -> Result<[u8; N], GgufError> {
-        let bytes = self.read_bytes(N)?;
-        let array: [u8; N] = bytes.try_into().expect("length checked");
-        Ok(array)
-    }
-
-    fn read_u8(&mut self) -> Result<u8, GgufError> {
-        let [byte] = self.read_array()?;
-        Ok(byte)
-    }
-
-    fn read_u16(&mut self) -> Result<u16, GgufError> {
-        self.read_array().map(u16::from_le_bytes)
-    }
-
-    fn read_u32(&mut self) -> Result<u32, GgufError> {
-        self.read_array().map(u32::from_le_bytes)
-    }
-
-    fn read_u64(&mut self) -> Result<u64, GgufError> {
-        self.read_array().map(u64::from_le_bytes)
-    }
-
-    fn read_i8(&mut self) -> Result<i8, GgufError> {
-        self.read_u8().map(|byte| byte as i8)
-    }
-
-    fn read_i16(&mut self) -> Result<i16, GgufError> {
-        self.read_array().map(i16::from_le_bytes)
-    }
-
-    fn read_i32(&mut self) -> Result<i32, GgufError> {
-        self.read_array().map(i32::from_le_bytes)
-    }
-
-    fn read_i64(&mut self) -> Result<i64, GgufError> {
-        self.read_array().map(i64::from_le_bytes)
-    }
-
-    fn read_f32(&mut self) -> Result<f32, GgufError> {
-        self.read_array().map(f32::from_le_bytes)
-    }
-
-    fn read_f64(&mut self) -> Result<f64, GgufError> {
-        self.read_array().map(f64::from_le_bytes)
-    }
-
-    fn read_bool(&mut self) -> Result<bool, GgufError> {
-        match self.read_u8()? {
-            0 => Ok(false),
-            1 => Ok(true),
-            invalid_byte => Err(GgufError::InvalidBool(invalid_byte)),
+    /// Reads the magic and version, rejecting a non-GGUF file and versions other than 2 and 3.
+    fn read_header(&mut self) -> Result<u32, GgufError> {
+        let magic: [u8; 4] = self.read_array()?;
+        let is_diff_magic = magic != MAGIC;
+        if is_diff_magic {
+            return Err(GgufError::BadMagic(magic));
         }
+        let version = self.read_u32()?;
+        let is_unsupported_version = !(2..=3).contains(&version);
+        if is_unsupported_version {
+            return Err(GgufError::UnsupportedVersion(version));
+        }
+        Ok(version)
+    }
+
+    /// Reads `n_kv` metadata entries, rejecting duplicate keys.
+    fn read_metadata(&mut self, n_kv: u64) -> Result<MetadataTable, GgufError> {
+        let max_preallocated_kvs = 1 << 10;
+        let metadata_capacity = usize::try_from(n_kv).unwrap_or(0).min(max_preallocated_kvs);
+        let mut metadata = MetadataTable::with_capacity(metadata_capacity);
+        for _kv_index in 0..n_kv {
+            let key = self.read_string()?;
+            let value = self.read_value(&key)?;
+            metadata.insert(key, value)?;
+        }
+        Ok(metadata)
+    }
+
+    /// Reads `n_tensors` entries packed back to back at `alignment`, returning them with the data length they span, `None` past an unsupported type.
+    fn read_tensor_table(
+        &mut self,
+        n_tensors: u64,
+        alignment: u64,
+    ) -> Result<(Table<TensorInfo>, Option<u64>), GgufError> {
+        let max_preallocated_tensors = 1 << 13;
+        let tensors_capacity = usize::try_from(n_tensors)
+            .unwrap_or(0)
+            .min(max_preallocated_tensors);
+        let mut tensors = Table::with_capacity(tensors_capacity);
+        let mut required_data_len: Option<u64> = Some(0);
+        for _tensor_index in 0..n_tensors {
+            let tensor_info = self.read_tensor_info()?;
+            if let Some(expected_offset) = required_data_len {
+                let offset = tensor_info.offset();
+                let is_misplaced = offset != expected_offset;
+                if is_misplaced {
+                    return Err(GgufError::BadTensorOffset {
+                        offset,
+                        name: tensor_info.name().into(),
+                        expected: expected_offset,
+                    });
+                }
+                required_data_len = tensor_info.end_offset(alignment)?;
+            }
+            let name = tensor_info.name().to_owned();
+            tensors
+                .insert(name, tensor_info)
+                .map_err(|DuplicateKey(name)| GgufError::DuplicateTensor(name))?;
+        }
+        Ok((tensors, required_data_len))
     }
 
     fn read_string(&mut self) -> Result<String, GgufError> {
@@ -254,21 +214,32 @@ impl<'a> Cursor<'a> {
     }
 
     fn read_value(&mut self, key: &str) -> Result<Value, GgufError> {
-        let type_id = self.read_u32()?;
-        let value_type =
-            ValueType::from_repr(type_id).ok_or(GgufError::InvalidValueType(type_id))?;
-        let is_scalar = value_type != ValueType::Array;
-        if is_scalar {
-            return self.read_scalar(value_type);
+        let value_type = self.read_value_type()?;
+        match value_type {
+            ValueType::U8 => self.read_u8().map(Value::U8),
+            ValueType::I8 => self.read_i8().map(Value::I8),
+            ValueType::U16 => self.read_u16().map(Value::U16),
+            ValueType::I16 => self.read_i16().map(Value::I16),
+            ValueType::U32 => self.read_u32().map(Value::U32),
+            ValueType::I32 => self.read_i32().map(Value::I32),
+            ValueType::F32 => self.read_f32().map(Value::F32),
+            ValueType::Bool => self.read_bool().map(Value::Bool),
+            ValueType::String => self.read_string().map(Value::String),
+            ValueType::U64 => self.read_u64().map(Value::U64),
+            ValueType::I64 => self.read_i64().map(Value::I64),
+            ValueType::F64 => self.read_f64().map(Value::F64),
+            ValueType::Array => self.read_array_value(key).map(Value::Array),
         }
+    }
 
-        let elem_type_id = self.read_u32()?;
-        let elem_type =
-            ValueType::from_repr(elem_type_id).ok_or(GgufError::InvalidValueType(elem_type_id))?;
-        let is_nested_array = elem_type == ValueType::Array;
-        if is_nested_array {
-            return Err(GgufError::NestedArray(key.into()));
-        }
+    fn read_value_type(&mut self) -> Result<ValueType, GgufError> {
+        let type_id = self.read_u32()?;
+        ValueType::from_repr(type_id).ok_or_else(|| GgufError::InvalidValueType(type_id))
+    }
+
+    /// Reads a homogeneous array, rejecting nested arrays and lengths past [`MAX_ARRAY_ELEMENTS`].
+    fn read_array_value(&mut self, key: &str) -> Result<ArrayValue, GgufError> {
+        let elem_type = self.read_value_type()?;
         let encoded_len = self.read_u64()?;
         let is_array_too_long = encoded_len > MAX_ARRAY_ELEMENTS;
         if is_array_too_long {
@@ -287,10 +258,10 @@ impl<'a> Cursor<'a> {
                     let element = self.$read()?;
                     elements.push(element);
                 }
-                ArrayValue::$variant(elements)
+                Ok(ArrayValue::$variant(elements))
             }};
         }
-        let array = match elem_type {
+        match elem_type {
             ValueType::U8 => read_vec!(U8, read_u8),
             ValueType::I8 => read_vec!(I8, read_i8),
             ValueType::U16 => read_vec!(U16, read_u16),
@@ -303,72 +274,91 @@ impl<'a> Cursor<'a> {
             ValueType::U64 => read_vec!(U64, read_u64),
             ValueType::I64 => read_vec!(I64, read_i64),
             ValueType::F64 => read_vec!(F64, read_f64),
-            ValueType::Array => unreachable!("rejected above"),
-        };
-        Ok(Value::Array(array))
-    }
-
-    fn read_scalar(&mut self, value_type: ValueType) -> Result<Value, GgufError> {
-        match value_type {
-            ValueType::U8 => self.read_u8().map(Value::U8),
-            ValueType::I8 => self.read_i8().map(Value::I8),
-            ValueType::U16 => self.read_u16().map(Value::U16),
-            ValueType::I16 => self.read_i16().map(Value::I16),
-            ValueType::U32 => self.read_u32().map(Value::U32),
-            ValueType::I32 => self.read_i32().map(Value::I32),
-            ValueType::F32 => self.read_f32().map(Value::F32),
-            ValueType::Bool => self.read_bool().map(Value::Bool),
-            ValueType::String => self.read_string().map(Value::String),
-            ValueType::U64 => self.read_u64().map(Value::U64),
-            ValueType::I64 => self.read_i64().map(Value::I64),
-            ValueType::F64 => self.read_f64().map(Value::F64),
-            ValueType::Array => unreachable!("handled by read_value"),
+            ValueType::Array => Err(GgufError::NestedArray(key.into())),
         }
     }
 
+    /// Reads one tensor-table entry, bounding `n_dims` before reading the dims.
     fn read_tensor_info(&mut self) -> Result<TensorInfo, GgufError> {
         let name = self.read_string()?;
-        let is_name_too_long = name.len() >= MAX_NAME_LEN;
-        if is_name_too_long {
-            return Err(GgufError::NameTooLong(name.len()));
-        }
         let n_dims = self.read_u32()?;
         let is_too_many_dims = n_dims as usize > MAX_DIMS;
         if is_too_many_dims {
             return Err(GgufError::TooManyDims { name, n_dims });
         }
         let mut dims = Vec::with_capacity(n_dims as usize);
-        let mut n_elements: u64 = 1;
         for _dim_index in 0..n_dims {
             let dim = self.read_u64()?;
-            let is_zero_dim = dim == 0;
-            if is_zero_dim {
-                return Err(GgufError::ZeroDim { name });
-            }
-            let Some(next_n_elements) = n_elements.checked_mul(dim) else {
-                return Err(GgufError::ElementsOverflow { name });
-            };
-            let is_beyond_i64 = next_n_elements > i64::MAX as u64;
-            if is_beyond_i64 {
-                return Err(GgufError::ElementsOverflow { name });
-            }
-            n_elements = next_n_elements;
             dims.push(dim);
         }
         let type_id = self.read_u32()?;
         let offset = self.read_u64()?;
-        let info = TensorInfo {
-            name,
-            dims,
-            type_id,
-            offset,
-        };
+        TensorInfo::new(name, dims, type_id, offset)
+    }
 
-        let is_known_dtype = info.dtype().is_some();
-        let is_size_overflow = info.nbytes().is_none();
-        if is_known_dtype && is_size_overflow {
-            return Err(GgufError::SizeOverflow { name: info.name });
+    fn read_bool(&mut self) -> Result<bool, GgufError> {
+        match self.read_u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            invalid_byte => Err(GgufError::InvalidBool(invalid_byte)),
         }
-        Ok(info)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, GgufError> {
+        let [byte] = self.read_array()?;
+        Ok(byte)
+    }
+
+    fn read_i8(&mut self) -> Result<i8, GgufError> {
+        self.read_u8().map(|byte| byte as i8)
+    }
+
+    fn read_u16(&mut self) -> Result<u16, GgufError> {
+        self.read_array().map(u16::from_le_bytes)
+    }
+
+    fn read_i16(&mut self) -> Result<i16, GgufError> {
+        self.read_array().map(i16::from_le_bytes)
+    }
+
+    fn read_u32(&mut self) -> Result<u32, GgufError> {
+        self.read_array().map(u32::from_le_bytes)
+    }
+
+    fn read_i32(&mut self) -> Result<i32, GgufError> {
+        self.read_array().map(i32::from_le_bytes)
+    }
+
+    fn read_u64(&mut self) -> Result<u64, GgufError> {
+        self.read_array().map(u64::from_le_bytes)
+    }
+
+    fn read_i64(&mut self) -> Result<i64, GgufError> {
+        self.read_array().map(i64::from_le_bytes)
+    }
+
+    fn read_f32(&mut self) -> Result<f32, GgufError> {
+        self.read_array().map(f32::from_le_bytes)
+    }
+
+    fn read_f64(&mut self) -> Result<f64, GgufError> {
+        self.read_array().map(f64::from_le_bytes)
+    }
+
+    fn read_array<const N: usize>(&mut self) -> Result<[u8; N], GgufError> {
+        let bytes = self.read_bytes(N)?;
+        let array: [u8; N] = bytes.try_into().expect("length checked");
+        Ok(array)
+    }
+
+    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], GgufError> {
+        let unexpected_eof = || GgufError::UnexpectedEof {
+            offset: self.pos,
+            wanted: len,
+        };
+        let end = self.pos.checked_add(len).ok_or_else(unexpected_eof)?;
+        let bytes = self.data.get(self.pos..end).ok_or_else(unexpected_eof)?;
+        self.pos = end;
+        Ok(bytes)
     }
 }

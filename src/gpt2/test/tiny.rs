@@ -16,6 +16,7 @@ pub fn load_tiny_model(include_output: bool) -> Gpt2Model {
     Gpt2Model::from_gguf(&file).expect("tiny gguf loads")
 }
 
+/// Sizes the tiny model: GPT-2's hyperparameters plus the vocab length.
 #[derive(Clone, Copy)]
 pub struct TinyConfig {
     pub n_layer: usize,
@@ -41,6 +42,7 @@ impl TinyConfig {
     }
 }
 
+/// Holds one tiny transformer block's raw weight values.
 struct LayerData {
     attn_norm_w: Vec<f32>,
     attn_norm_b: Vec<f32>,

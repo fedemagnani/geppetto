@@ -62,11 +62,13 @@ fn missing_tensor_is_a_typed_error() {
     let data = TinyModelData::generate(config, 0xC0FFEE).without_blocks();
     let bytes = data.to_gguf(false);
     let file = GgufFile::from_bytes(bytes).unwrap();
-    let Err(error) = Gpt2Model::from_gguf(&file) else {
+    let loaded: Result<Gpt2Model, ModelError> = Gpt2Model::from_gguf(&file);
+    let Err(error) = loaded else {
         panic!("a file without blocks must not load");
     };
+    let is_first_absent_tensor_named = matches!(&error, ModelError::Gguf(GgufError::TensorNotFound(name)) if name == "blk.0.attn_norm.weight");
     assert!(
-        matches!(&error, ModelError::Gguf(GgufError::TensorNotFound(name)) if name == "blk.0.attn_norm.weight"),
+        is_first_absent_tensor_named,
         "the first absent tensor must be named in the error, got {error:?}"
     );
 }
@@ -77,11 +79,14 @@ fn wrong_architecture_is_rejected() {
         .kv("general.architecture", Value::String("llama".into()))
         .build();
     let file = GgufFile::from_bytes(bytes).unwrap();
-    let Err(error) = Gpt2Model::from_gguf(&file) else {
+    let loaded: Result<Gpt2Model, ModelError> = Gpt2Model::from_gguf(&file);
+    let Err(error) = loaded else {
         panic!("a llama file must not load as gpt2");
     };
+    let is_arch_rejected_by_name =
+        matches!(&error, ModelError::UnsupportedArch(arch) if arch == "llama");
     assert!(
-        matches!(&error, ModelError::UnsupportedArch(arch) if arch == "llama"),
+        is_arch_rejected_by_name,
         "a non-gpt2 architecture must be rejected by name, got {error:?}"
     );
 }
@@ -91,14 +96,15 @@ fn token_out_of_range_is_a_typed_error() {
     let model = load_tiny_model(true);
     let mut state = model.new_state();
     let error = model.forward(&mut state, &[999]).unwrap_err();
+    let is_token_rejected = matches!(
+        error,
+        ModelError::TokenOutOfRange {
+            token: 999,
+            n_vocab: 11
+        }
+    );
     assert!(
-        matches!(
-            error,
-            ModelError::TokenOutOfRange {
-                token: 999,
-                n_vocab: 11
-            }
-        ),
+        is_token_rejected,
         "a token beyond the vocab must be rejected before any lookup, got {error:?}"
     );
 }

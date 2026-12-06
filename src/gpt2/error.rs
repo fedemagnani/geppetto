@@ -1,5 +1,5 @@
 use crate::gguf::GgufError;
-use crate::tensor::TensorError;
+use crate::tensor::{Shape, TensorError};
 
 /// Enumerates the failures of loading or running the GPT-2 model.
 #[derive(Debug, thiserror::Error)]
@@ -12,15 +12,11 @@ pub enum ModelError {
     UnsupportedArch(String),
     #[error("invalid hyperparameters: {0}")]
     InvalidHParams(String),
-    #[error(
-        "tensor '{name}' has shape [{got_rows}, {got_cols}], expected [{want_rows}, {want_cols}]"
-    )]
+    #[error("tensor '{name}' has shape {got}, expected {want}")]
     ShapeMismatch {
         name: String,
-        got_rows: usize,
-        got_cols: usize,
-        want_rows: usize,
-        want_cols: usize,
+        got: Shape,
+        want: Shape,
     },
     #[error("token id {token} is out of range for a vocab of {n_vocab}")]
     TokenOutOfRange { token: u32, n_vocab: usize },

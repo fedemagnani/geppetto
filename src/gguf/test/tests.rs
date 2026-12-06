@@ -49,7 +49,7 @@ fn fixture_file_reads_back_every_value_and_tensor_byte() {
         );
     }
     assert_eq!(
-        file.tensor("f16").unwrap().offset,
+        file.tensor("f16").unwrap().offset(),
         64,
         "each tensor must start at the next multiple of general.alignment"
     );
@@ -64,14 +64,15 @@ fn fixture_file_reads_back_every_value_and_tensor_byte() {
         "f16 data must read back byte-exact at two bytes per element"
     );
     let q8_0_data = file.tensor_data("q8_0");
+    let is_unsupported_type_refused = matches!(
+        q8_0_data,
+        Err(GgufError::UnsupportedTensorType {
+            type_id: Q8_0_ID,
+            ..
+        })
+    );
     assert!(
-        matches!(
-            q8_0_data,
-            Err(GgufError::UnsupportedTensorType {
-                type_id: Q8_0_ID,
-                ..
-            })
-        ),
+        is_unsupported_type_refused,
         "unknown tensor types must parse but refuse data access"
     );
 }
@@ -101,11 +102,12 @@ fn tensor_layouts_that_misplace_data_are_rejected() {
         .tensor_at("b", &[4], F32_ID, f32_bytes(&[5.0, 6.0, 7.0, 8.0]), 0)
         .build();
     let overlapping_parse = GgufFile::from_bytes(overlapping);
+    let is_overlap_rejected = matches!(
+        overlapping_parse,
+        Err(GgufError::BadTensorOffset { name, offset: 0, expected: 32 }) if name == "b"
+    );
     assert!(
-        matches!(
-            overlapping_parse,
-            Err(GgufError::BadTensorOffset { name, offset: 0, expected: 32 }) if name == "b"
-        ),
+        is_overlap_rejected,
         "a tensor overlapping its predecessor must be rejected"
     );
 
@@ -113,11 +115,12 @@ fn tensor_layouts_that_misplace_data_are_rejected() {
         .tensor_at("a", &[1], F32_ID, f32_bytes(&[1.0]), 32)
         .build();
     let gap_before_first_parse = GgufFile::from_bytes(gap_before_first);
+    let is_gap_rejected = matches!(
+        gap_before_first_parse,
+        Err(GgufError::BadTensorOffset { .. })
+    );
     assert!(
-        matches!(
-            gap_before_first_parse,
-            Err(GgufError::BadTensorOffset { .. })
-        ),
+        is_gap_rejected,
         "the first tensor must start at the data section"
     );
 
@@ -126,11 +129,12 @@ fn tensor_layouts_that_misplace_data_are_rejected() {
         .tensor_at("t", &[1], F32_ID, f32_bytes(&[2.0]), 32)
         .build();
     let duplicate_name_parse = GgufFile::from_bytes(duplicate_name);
+    let is_duplicate_name_rejected = matches!(
+        duplicate_name_parse,
+        Err(GgufError::DuplicateTensor(name)) if name == "t"
+    );
     assert!(
-        matches!(
-            duplicate_name_parse,
-            Err(GgufError::DuplicateTensor(name)) if name == "t"
-        ),
+        is_duplicate_name_rejected,
         "a tensor name must resolve to exactly one byte range"
     );
 
@@ -138,18 +142,21 @@ fn tensor_layouts_that_misplace_data_are_rejected() {
         .tensor("z", &[0], F32_ID, vec![])
         .build();
     let zero_dim_parse = GgufFile::from_bytes(zero_dim);
+    let is_zero_dim_rejected = matches!(
+        zero_dim_parse,
+        Err(GgufError::ZeroDim { name }) if name == "z"
+    );
     assert!(
-        matches!(
-            zero_dim_parse,
-            Err(GgufError::ZeroDim { name }) if name == "z"
-        ),
+        is_zero_dim_rejected,
         "a zero dim must be rejected before it reaches a shape"
     );
 
     let zero_alignment = FixtureBuilder::new().with_alignment(0).build();
     let zero_alignment_parse = GgufFile::from_bytes(zero_alignment);
+    let is_zero_alignment_rejected =
+        matches!(zero_alignment_parse, Err(GgufError::InvalidAlignment(0)));
     assert!(
-        matches!(zero_alignment_parse, Err(GgufError::InvalidAlignment(0))),
+        is_zero_alignment_rejected,
         "a non-power-of-two alignment must be rejected before offsets are padded to it"
     );
 }

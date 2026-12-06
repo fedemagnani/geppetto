@@ -82,37 +82,9 @@ impl Value {
         }
     }
 
-    /// Widens any unsigned value losslessly into a u64.
-    pub const fn as_u64(&self) -> Option<u64> {
-        match self {
-            Value::U8(unsigned) => Some(*unsigned as u64),
-            Value::U16(unsigned) => Some(*unsigned as u64),
-            Value::U32(unsigned) => Some(*unsigned as u64),
-            Value::U64(unsigned) => Some(*unsigned),
-            _other_variant => None,
-        }
-    }
-
-    /// Widens any signed value that fits losslessly into an i32.
-    pub const fn as_i32(&self) -> Option<i32> {
-        match self {
-            Value::I8(signed) => Some(*signed as i32),
-            Value::I16(signed) => Some(*signed as i32),
-            Value::I32(signed) => Some(*signed),
-            _other_variant => None,
-        }
-    }
-
     pub const fn as_f32(&self) -> Option<f32> {
         match self {
             Value::F32(float) => Some(*float),
-            _other_variant => None,
-        }
-    }
-
-    pub const fn as_bool(&self) -> Option<bool> {
-        match self {
-            Value::Bool(flag) => Some(*flag),
             _other_variant => None,
         }
     }
@@ -174,27 +146,6 @@ impl ArrayValue {
     pub fn as_str_slice(&self) -> Option<&[String]> {
         match self {
             ArrayValue::String(strings) => Some(strings),
-            _other_variant => None,
-        }
-    }
-
-    pub fn as_u32_slice(&self) -> Option<&[u32]> {
-        match self {
-            ArrayValue::U32(elements) => Some(elements),
-            _other_variant => None,
-        }
-    }
-
-    pub fn as_i32_slice(&self) -> Option<&[i32]> {
-        match self {
-            ArrayValue::I32(elements) => Some(elements),
-            _other_variant => None,
-        }
-    }
-
-    pub fn as_f32_slice(&self) -> Option<&[f32]> {
-        match self {
-            ArrayValue::F32(elements) => Some(elements),
             _other_variant => None,
         }
     }

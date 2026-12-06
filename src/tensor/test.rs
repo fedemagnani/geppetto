@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 
-use crate::tensor::{DType, Shape, TensorView, TensorViewMut, WeightTensor, matmul_nt};
+use crate::tensor::{DType, Shape, WeightTensor};
 
 /// Generates deterministic xorshift64* test values, not fit for sampling.
 pub struct Rng(u64);
@@ -35,7 +35,7 @@ impl Rng {
 }
 
 /// Computes `a [m, k] @ b^T [n, k]` naively with flat indexing, as an independent reference.
-pub fn naive_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+pub fn reference_matmul_nt(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
     assert_eq!(a.len(), m * k);
     assert_eq!(b.len(), n * k);
     let mut out = vec![0.0f32; m * n];
@@ -48,19 +48,6 @@ pub fn naive_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f
             out[i * n + j] = acc;
         }
     }
-    out
-}
-
-/// Computes `a [m, k] @ b^T [n, k]` through the [`matmul_nt`] driver into a fresh vec.
-pub fn matmul_vec(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; m * n];
-    let a_shape = Shape::new(m, k);
-    let b_shape = Shape::new(n, k);
-    let out_shape = Shape::new(m, n);
-    let a_view = TensorView::contiguous(a, a_shape);
-    let b_view = TensorView::contiguous(b, b_shape);
-    let out_view = TensorViewMut::contiguous(&mut out, out_shape);
-    matmul_nt(a_view, b_view, out_view);
     out
 }
 

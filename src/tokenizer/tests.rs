@@ -6,15 +6,15 @@ use crate::tokenizer::vocab::ByteCharBmap;
 use crate::tokenizer::{Pretokenizer, Tokenizer};
 
 static TOKENIZER: LazyLock<Tokenizer> = LazyLock::new(|| {
-    let vocab_path = models_path("ggml-vocab-gpt-2.gguf");
-    let file = GgufFile::open(vocab_path).expect("vocab fixture parses");
+    let vocab_file = vocab_path("ggml-vocab-gpt-2.gguf");
+    let file = GgufFile::open(vocab_file).expect("vocab fixture parses");
     Tokenizer::from_gguf(&file).expect("vocab fixture is a gpt2 vocab")
 });
 
 #[test]
 fn full_reference_suite_matches_the_cpp_tokenizer() {
-    let inp_path = models_path("ggml-vocab-gpt-2.gguf.inp");
-    let out_path = models_path("ggml-vocab-gpt-2.gguf.out");
+    let inp_path = vocab_path("ggml-vocab-gpt-2.gguf.inp");
+    let out_path = vocab_path("ggml-vocab-gpt-2.gguf.out");
     let inp = std::fs::read_to_string(inp_path).unwrap();
     let out = std::fs::read_to_string(out_path).unwrap();
 
@@ -54,7 +54,7 @@ fn full_reference_suite_matches_the_cpp_tokenizer() {
 
 #[test]
 fn encode_decode_round_trips_arbitrary_text() {
-    let inp_path = models_path("ggml-vocab-gpt-2.gguf.inp");
+    let inp_path = vocab_path("ggml-vocab-gpt-2.gguf.inp");
     let inp = std::fs::read_to_string(inp_path).unwrap();
     let extra = [
         "no special handling of <|endoftext|> either",
@@ -158,13 +158,8 @@ fn byte_map_is_a_bijection() {
     }
 }
 
-fn models_path(file: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-    let is_models_dir = path.is_dir();
-    assert!(
-        is_models_dir,
-        "these tests need the llama.cpp models directory next to geppetto \
-         (fixtures: ggml-vocab-gpt-2.gguf and its .inp/.out files)"
-    );
-    path.join(file)
+fn vocab_path(file: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/gpt2/vocab")
+        .join(file)
 }

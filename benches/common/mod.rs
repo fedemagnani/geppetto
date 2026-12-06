@@ -97,9 +97,11 @@ impl SummaryStats {
 }
 
 fn format_seconds(seconds: f64) -> String {
-    if seconds >= 1.0 {
+    let is_seconds_scale = seconds >= 1.0;
+    let is_millis_scale = seconds >= 1e-3;
+    if is_seconds_scale {
         format!("{seconds:.2} s")
-    } else if seconds >= 1e-3 {
+    } else if is_millis_scale {
         format!("{:.2} ms", seconds * 1e3)
     } else {
         format!("{:.2} µs", seconds * 1e6)

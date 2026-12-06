@@ -36,6 +36,14 @@ impl<'a> TensorView<'a> {
         }
     }
 
+    /// Mounts the `cols`-wide column block starting at column `start`, sharing this view's stride.
+    pub fn column_block(&self, start: usize, cols: usize) -> TensorView<'a> {
+        let shape = Shape::new(self.rows(), cols);
+        let block_range = column_block_range(self.shape, self.row_stride, start, shape);
+        let block = &self.data[block_range];
+        TensorView::strided(block, shape, self.row_stride)
+    }
+
     /// Returns row `r` as a contiguous slice of `cols` elements.
     pub fn row(&self, r: usize) -> &'a [f32] {
         let start = r * self.row_stride;
@@ -87,6 +95,14 @@ impl<'a> TensorViewMut<'a> {
         &mut self.data[start..end]
     }
 
+    /// Mounts the `cols`-wide column block starting at column `start` for writing, sharing this view's stride.
+    pub fn column_block(&mut self, start: usize, cols: usize) -> TensorViewMut<'_> {
+        let shape = Shape::new(self.rows(), cols);
+        let block_range = column_block_range(self.shape, self.row_stride, start, shape);
+        let block = &mut self.data[block_range];
+        TensorViewMut::strided(block, shape, self.row_stride)
+    }
+
     /// Reborrows a shorter-lived exclusive view, so the original survives being passed by value.
     pub fn reborrow(&mut self) -> TensorViewMut<'_> {
         TensorViewMut {
@@ -107,6 +123,22 @@ impl<'a> TensorViewMut<'a> {
     pub fn cols(&self) -> usize {
         self.shape.cols()
     }
+}
+
+/// Returns the data range a `block` shape spans from column `start`, asserting it stays inside each row.
+fn column_block_range(
+    shape: Shape,
+    row_stride: usize,
+    start: usize,
+    block: Shape,
+) -> std::ops::Range<usize> {
+    let block_end_col = start + block.cols();
+    assert!(
+        block_end_col <= shape.cols(),
+        "view: column block {start}..{block_end_col} outside {shape}"
+    );
+    let block_len = block.strided_len(row_stride);
+    start..start + block_len
 }
 
 /// Asserts a strided view fits: rows `row_stride >= cols` apart, `len` spanned exactly.

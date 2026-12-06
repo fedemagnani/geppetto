@@ -12,9 +12,9 @@ use crate::tensor::{MatMulNtKernel, Shape, TensorView, TensorViewMut, WeightTens
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MatMulNtPackedNeon<const ROWS: usize = 8, const VECS: usize = 2>;
 
-/// Holds a weight packed into zero-padded panels of `ROWS` rows interleaved chunk-wise, each read as one sequential stream.
+/// Owns a weight packed into zero-padded panels of `ROWS` rows interleaved chunk-wise, hides the padding, exposes each panel as one sequential stream.
 pub struct PackedPanels<const ROWS: usize, const VECS: usize> {
-    panels: Arena,
+    storage: Arena,
     n: usize,
     k: usize,
 }
@@ -22,25 +22,50 @@ pub struct PackedPanels<const ROWS: usize, const VECS: usize> {
 impl<const ROWS: usize, const VECS: usize> MatMulNtKernel for MatMulNtPackedNeon<ROWS, VECS> {
     type Weights = PackedPanels<ROWS, VECS>;
 
-    fn pack(&self, b: WeightTensor) -> PackedPanels<ROWS, VECS> {
+    fn pack(b: WeightTensor) -> PackedPanels<ROWS, VECS> {
+        PackedPanels::pack(b)
+    }
+
+    /// Returns the scratch len of one zero-padded activation copy: `m * k_pad`.
+    fn scratch_len(m: usize, k: usize, _n: usize) -> usize {
+        let k_pad = PackedPanels::<ROWS, VECS>::padded_k(k);
+        m * k_pad
+    }
+
+    fn matmul_nt(
+        a: TensorView,
+        b: &PackedPanels<ROWS, VECS>,
+        out: TensorViewMut,
+        scratch: &mut [f32],
+    ) {
+        matmul_nt_packed::<ROWS, VECS>(a, b, out, scratch);
+    }
+}
+
+impl<const ROWS: usize, const VECS: usize> PackedPanels<ROWS, VECS> {
+    /// Counts the floats of one interleaved chunk: `VECS` NEON vectors of one row.
+    const LANES: usize = FLOATS_IN_VECTOR * VECS;
+
+    /// Packs an `[n, k]` weight into `ceil(n / ROWS)` panels, each row zero-padded to `k_pad`.
+    fn pack(b: WeightTensor) -> PackedPanels<ROWS, VECS> {
         const {
             let is_non_empty_tile = ROWS > 0 && VECS > 0;
             assert!(is_non_empty_tile);
         }
         let view = b.view();
         let (n, k) = (view.rows(), view.cols());
-        let lanes = FLOATS_IN_VECTOR * VECS;
-        // k_pad = ceil(k / lanes) * lanes
-        let k_pad = k.next_multiple_of(lanes);
+        let k_pad = Self::padded_k(k);
         let n_panels = n.div_ceil(ROWS);
-
-        let mut panels = Arena::new(n_panels * ROWS * k_pad);
         let panel_len = ROWS * k_pad;
-        let data = panels.floats_mut();
+
+        let lanes = Self::LANES;
+        let mut storage = Arena::new(n_panels * panel_len);
+        let data = storage.floats_mut();
         for (dst_chunk, slot) in data.chunks_exact_mut(lanes).enumerate() {
-            // offset = dst_chunk * lanes = panel * panel_len + chunk * ROWS * lanes + row * lanes
-            let panel = dst_chunk * lanes / panel_len;
-            let within_panel = dst_chunk * lanes % panel_len;
+            // offset = dst_chunk * LANES = panel * panel_len + chunk * ROWS * LANES + row * LANES
+            let offset = dst_chunk * lanes;
+            let panel = offset / panel_len;
+            let within_panel = offset % panel_len;
             let chunk = within_panel / (ROWS * lanes);
             let row = within_panel / lanes % ROWS;
             let j = panel * ROWS + row;
@@ -56,24 +81,25 @@ impl<const ROWS: usize, const VECS: usize> MatMulNtKernel for MatMulNtPackedNeon
             slot[..src.len()].copy_from_slice(src);
             slot[src.len()..].fill(0.0);
         }
-        PackedPanels { panels, n, k }
+        PackedPanels { storage, n, k }
     }
 
-    /// Returns the scratch len of one zero-padded activation copy: `m * k_pad`.
-    fn scratch_len(&self, m: usize, k: usize, _n: usize) -> usize {
-        let lanes = FLOATS_IN_VECTOR * VECS;
-        let k_pad = k.next_multiple_of(lanes);
-        m * k_pad
+    /// Pads `k` to whole chunks: `ceil(k / LANES) * LANES`.
+    const fn padded_k(k: usize) -> usize {
+        k.next_multiple_of(Self::LANES)
     }
 
-    fn matmul_nt(
-        &self,
-        a: TensorView,
-        b: &PackedPanels<ROWS, VECS>,
-        out: TensorViewMut,
-        scratch: &mut [f32],
-    ) {
-        matmul_nt_packed::<ROWS, VECS>(a, b, out, scratch);
+    /// Iterates the panels in order, each `ROWS * k_pad` floats.
+    fn panels(&self) -> std::slice::ChunksExact<'_, f32> {
+        let k_pad = Self::padded_k(self.k);
+        let panel_len = ROWS * k_pad;
+        let floats = self.storage.floats();
+        floats.chunks_exact(panel_len)
+    }
+
+    /// Returns the unpadded `[n, k]` shape the weight was packed from.
+    fn shape(&self) -> Shape {
+        Shape::new(self.n, self.k)
     }
 }
 
@@ -86,11 +112,10 @@ fn matmul_nt_packed<const ROWS: usize, const VECS: usize>(
     scratch: &mut [f32],
 ) {
     let (m, k, n) = (a.rows(), a.cols(), b.n);
-    let packed_shape = Shape::new(n, b.k);
-    let (a_shape, out_shape) = (a.shape(), out.shape());
+    let (a_shape, packed_shape, out_shape) = (a.shape(), b.shape(), out.shape());
     assert_matmul_nt_shapes(a_shape, packed_shape, out_shape);
 
-    let k_pad = k.next_multiple_of(FLOATS_IN_VECTOR * VECS);
+    let k_pad = PackedPanels::<ROWS, VECS>::padded_k(k);
     let a_pad = &mut scratch[..m * k_pad];
     for (i, row_pad) in a_pad.chunks_exact_mut(k_pad).enumerate() {
         let a_row = a.row(i);
@@ -98,9 +123,7 @@ fn matmul_nt_packed<const ROWS: usize, const VECS: usize>(
         row_pad[k..].fill(0.0);
     }
 
-    let panel_len = ROWS * k_pad;
-    let panels = b.panels.floats();
-    for (panel_index, panel) in panels.chunks_exact(panel_len).enumerate() {
+    for (panel_index, panel) in b.panels().enumerate() {
         let j = panel_index * ROWS;
         let width = ROWS.min(n - j);
         for (i, row_pad) in a_pad.chunks_exact(k_pad).enumerate() {
@@ -115,7 +138,7 @@ fn matmul_nt_packed<const ROWS: usize, const VECS: usize>(
 #[inline(always)]
 fn panel_tile<const ROWS: usize, const VECS: usize>(a_pad: &[f32], panel: &[f32]) -> [f32; ROWS] {
     let k_pad = a_pad.len();
-    let lanes = FLOATS_IN_VECTOR * VECS;
+    let lanes = PackedPanels::<ROWS, VECS>::LANES;
     assert_eq!(panel.len(), ROWS * k_pad);
     assert_eq!(k_pad % lanes, 0);
 

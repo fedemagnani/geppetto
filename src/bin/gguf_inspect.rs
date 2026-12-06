@@ -41,13 +41,13 @@ fn main() -> ExitCode {
     println!("\ntensor table:");
     for info in file.tensors().values() {
         let dims = info
-            .dims
+            .dims()
             .iter()
             .map(u64::to_string)
             .collect::<Vec<_>>()
             .join(" x ");
         let dtype = info.dtype().map_or_else(
-            || format!("type#{}", info.type_id),
+            || format!("type#{}", info.type_id()),
             |dtype| dtype.to_string(),
         );
         let nbytes = info
@@ -55,7 +55,9 @@ fn main() -> ExitCode {
             .map_or_else(|| "?".into(), |nbytes| nbytes.to_string());
         println!(
             "  {:<48} {:>6} [{dims}] offset={} bytes={nbytes}",
-            info.name, dtype, info.offset
+            info.name(),
+            dtype,
+            info.offset()
         );
     }
     ExitCode::SUCCESS

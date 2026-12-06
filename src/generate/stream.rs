@@ -31,7 +31,6 @@ impl Utf8Stream {
             out.push_str(valid_prefix);
 
             let Some(invalid_len) = error.error_len() else {
-                // an unfinished character waits for more bytes
                 self.buffer.drain(..valid_up_to);
                 return;
             };

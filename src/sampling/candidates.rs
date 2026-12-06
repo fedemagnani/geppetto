@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 
-use crate::sampling::SamplingError;
+use crate::sampling::{SamplingError, validate_logits};
 use crate::tokenizer::TokenId;
 
 /// Pair a candidate token id with its (possibly rescaled) logit.
@@ -45,22 +45,33 @@ impl Candidates {
         let is_k_below_len = k.get() < self.entries.len();
         if is_k_below_len {
             self.sort_desc();
-            self.truncate(k);
+            self.entries.truncate(k.get());
         }
     }
 
+    /// Keeps the top-p nucleus, truncating to `kept_len = 1 + argmin_i { Σ_{j<=i} p_j >= p }`; `probs` is scratch.
+    pub fn keep_top_p(&mut self, p: f32, probs: &mut Vec<f32>) {
+        self.sort_desc();
+        self.softmax(probs);
+        let mut cumulative = 0.0f32;
+        let reached_p_index = probs.iter().position(|&prob| {
+            cumulative += prob;
+            cumulative >= p
+        });
+        let Some(reached_p_index) = reached_p_index else {
+            return;
+        };
+        let kept_len = reached_p_index + 1;
+        self.entries.truncate(kept_len);
+    }
+
     /// Sorts by descending logit, breaking ties by ascending id.
-    pub fn sort_desc(&mut self) {
+    fn sort_desc(&mut self) {
         self.entries.sort_unstable_by(|a, b| {
             let by_logit_desc = b.logit.total_cmp(&a.logit);
             let by_id_asc = a.id.cmp(&b.id);
             by_logit_desc.then(by_id_asc)
         });
-    }
-
-    /// Keeps the first `n` candidates.
-    pub fn truncate(&mut self, n: NonZeroUsize) {
-        self.entries.truncate(n.get());
     }
 
     /// Write into `probs` the softmax `p_i = exp(l_i - max) / Σ exp(l_j - max)`, uniform when no logit is finite.
@@ -88,37 +99,26 @@ impl Candidates {
     }
 
     /// Draw `argmin_i { Σ_{j<=i} p_j > r }` over entry-aligned `probs`, else `argmax_i p_i` when rounding falls short.
-    pub fn draw(&self, probs: &[f32], r: f64) -> Option<TokenId> {
+    pub fn draw(&self, probs: &[f32], r: f64) -> TokenId {
         let mut argmax_index = 0;
         let mut cumulative = 0.0f64;
         for (index, &p) in probs.iter().enumerate() {
             cumulative += f64::from(p);
-            if cumulative > r {
-                return Some(self.entries[index].id);
+            let is_past_r = cumulative > r;
+            if is_past_r {
+                return self.entries[index].id;
             }
-            if p > probs[argmax_index] {
+            let is_new_max = p > probs[argmax_index];
+            if is_new_max {
                 argmax_index = index;
             }
         }
-        let argmax_candidate = self.entries.get(argmax_index)?;
-        Some(argmax_candidate.id)
+        self.entries[argmax_index].id
     }
 
     pub fn entries(&self) -> &[Candidate] {
         &self.entries
     }
-}
-
-/// Rejects an empty row and any NaN logit, which would poison every comparison downstream.
-pub(super) fn validate_logits(logits: &[f32]) -> Result<(), SamplingError> {
-    if logits.is_empty() {
-        return Err(SamplingError::EmptyLogits);
-    }
-    let nan_index = logits.iter().position(|logit| logit.is_nan());
-    if let Some(index) = nan_index {
-        return Err(SamplingError::NaNLogit { index });
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -133,8 +133,7 @@ mod tests {
         for (r, expected) in [(0.0, 1), (0.49, 1), (0.5, 3), (0.999, 3)] {
             let drawn = live_at_1_and_3.draw(&probs, r);
             assert_eq!(
-                drawn,
-                Some(expected),
+                drawn, expected,
                 "r = {r} over p = {probs:?}: the first candidate whose cumulative mass exceeds r wins, so a zero-probability one never does"
             );
         }
@@ -179,6 +178,20 @@ mod tests {
             probs,
             vec![0.5, 0.5],
             "with no finite logit the distribution falls back to uniform instead of NaN"
+        );
+    }
+
+    #[test]
+    fn top_p_keeps_the_shortest_most_probable_prefix_reaching_p() {
+        let log_probs: Vec<f32> = [0.15f32, 0.5, 0.1, 0.25].iter().map(|p| p.ln()).collect();
+        let mut nucleus = candidates(&log_probs);
+        let mut probs = Vec::new();
+        nucleus.keep_top_p(0.7, &mut probs);
+        let surviving_ids: Vec<TokenId> = nucleus.entries().iter().map(|entry| entry.id).collect();
+        assert_eq!(
+            surviving_ids,
+            vec![1, 3],
+            "top-p keeps the most probable candidates (0.5, then 0.25) until their mass reaches p"
         );
     }
 

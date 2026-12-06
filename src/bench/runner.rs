@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::bench::alloc::AllocStats;
+use crate::bench::alloc::{self, AllocStats};
 use crate::bench::{CORPUS, Samples, Scenario};
 use crate::generate::{GenerateError, GenerationConfig, Generator};
 use crate::gguf::{GgufError, GgufFile};
@@ -68,30 +68,40 @@ impl Harness {
         })
     }
 
-    fn measure_once(&self, scenario: Scenario) -> Result<Measurement, BenchError> {
-        match scenario {
-            Scenario::Load => self.measure_load(),
-            Scenario::Decode { prompt, new_tokens } => self.measure_decode(prompt, new_tokens),
-            Scenario::Prefill { prompt } => self.measure_prefill(prompt),
+    /// Measure opening the file and building the model: `warmup` discarded runs, then `samples` timed ones.
+    pub fn measure_load(&self, samples: usize, warmup: usize) -> Result<Samples, BenchError> {
+        for _warmup_index in 0..warmup {
+            self.load_once()?;
         }
+        let mut seconds = Vec::with_capacity(samples);
+        for _sample_index in 0..samples {
+            let elapsed = self.load_once()?;
+            seconds.push(elapsed.as_secs_f64());
+        }
+        let load_seconds = Samples::new(seconds);
+        Ok(load_seconds)
     }
 
-    /// Measure opening the file and building the model, charging no tokens.
-    fn measure_load(&self) -> Result<Measurement, BenchError> {
-        let allocs_before = AllocStats::now();
+    fn load_once(&self) -> Result<Duration, BenchError> {
         let started = Instant::now();
         let file = GgufFile::open(&self.model_path)?;
-        let model = Gpt2Model::from_gguf(&file)?;
+        let model: Gpt2Model = Gpt2Model::from_gguf(&file)?;
         let elapsed = started.elapsed();
         std::hint::black_box(&model);
+        Ok(elapsed)
+    }
 
-        let allocs = AllocStats::since_snapshot(allocs_before);
-        Ok(Measurement {
-            elapsed,
-            tokens: 0,
-            forward_calls: 0,
-            allocs,
-        })
+    /// Measure one run of `scenario`, rejecting a run that timed no tokens.
+    fn measure_once(&self, scenario: Scenario) -> Result<Measurement, BenchError> {
+        let measurement = match scenario {
+            Scenario::Decode { prompt, new_tokens } => self.measure_decode(prompt, new_tokens)?,
+            Scenario::Prefill { prompt } => self.measure_prefill(prompt)?,
+        };
+        let has_no_tokens = measurement.tokens == 0;
+        if has_no_tokens {
+            return Err(BenchError::NoTokens(scenario));
+        }
+        Ok(measurement)
     }
 
     /// Measure `new_tokens` single-token steps on top of an untimed prefill.
@@ -101,14 +111,11 @@ impl Harness {
         new_tokens: usize,
     ) -> Result<Measurement, BenchError> {
         let prompt = self.prompt(prompt_len);
-        let config = GenerationConfig {
-            max_new_tokens: new_tokens + 1,
-            eos: None,
-        };
+        let config = GenerationConfig::new(new_tokens + 1);
         let mut generator = Generator::new(&self.model, Greedy, config, &prompt)?;
         let _untimed_prefill_token = generator.next_token()?;
 
-        let allocs_before = AllocStats::now();
+        let allocs_before = alloc::is_installed().then(AllocStats::now);
         let started = Instant::now();
         let mut produced_tokens = 0;
         for _step_index in 0..new_tokens {
@@ -120,15 +127,8 @@ impl Harness {
             produced_tokens += 1;
         }
         let elapsed = started.elapsed();
-        let allocs = AllocStats::since_snapshot(allocs_before);
+        let allocs = allocs_before.map(|before| AllocStats::now().since(before));
 
-        if produced_tokens == 0 {
-            let scenario = Scenario::Decode {
-                prompt: prompt_len,
-                new_tokens,
-            };
-            return Err(BenchError::NoTokens(scenario));
-        }
         Ok(Measurement {
             elapsed,
             tokens: produced_tokens,
@@ -140,26 +140,20 @@ impl Harness {
     /// Measure the single forward pass consuming the whole prompt, i.e. the time to first token.
     fn measure_prefill(&self, prompt_len: usize) -> Result<Measurement, BenchError> {
         let prompt = self.prompt(prompt_len);
-        let config = GenerationConfig {
-            max_new_tokens: 1,
-            eos: None,
-        };
+        let config = GenerationConfig::new(1);
         let mut generator = Generator::new(&self.model, Greedy, config, &prompt)?;
 
-        let allocs_before = AllocStats::now();
+        let allocs_before = alloc::is_installed().then(AllocStats::now);
         let started = Instant::now();
         let token = generator.next_token()?;
         let elapsed = started.elapsed();
-        let allocs = AllocStats::since_snapshot(allocs_before);
+        let allocs = allocs_before.map(|before| AllocStats::now().since(before));
 
-        let is_exhausted = token.is_none();
-        if is_exhausted {
-            let scenario = Scenario::Prefill { prompt: prompt_len };
-            return Err(BenchError::NoTokens(scenario));
-        }
+        let is_token_produced = token.is_some();
+        let timed_tokens = if is_token_produced { prompt_len } else { 0 };
         Ok(Measurement {
             elapsed,
-            tokens: prompt_len,
+            tokens: timed_tokens,
             forward_calls: 1,
             allocs,
         })
@@ -265,7 +259,7 @@ impl ScenarioResult {
         per_forward.map(Samples::new)
     }
 
-    pub fn samples(&self) -> usize {
+    pub fn n_samples(&self) -> usize {
         self.measurements.len()
     }
 
@@ -275,6 +269,7 @@ impl ScenarioResult {
     }
 }
 
+/// Enumerates the failures of loading the model or measuring a scenario.
 #[derive(Debug, thiserror::Error)]
 pub enum BenchError {
     #[error(transparent)]

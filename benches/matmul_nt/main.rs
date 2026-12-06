@@ -66,18 +66,14 @@ fn main() {
 }
 
 /// Benchmarks `K` over every shape, building one workload at a time to bound memory.
-fn run_bench<K: MatMulNtKernel + Default>(
-    collector: &mut Collector,
-    shapes: &[(usize, usize, usize)],
-) {
-    let kernel = K::default();
+fn run_bench<K: MatMulNtKernel>(collector: &mut Collector, shapes: &[(usize, usize, usize)]) {
     let type_name = std::any::type_name::<K>();
     let name = short_type_name(type_name);
     let bar = progress_bar(&name, shapes.len());
     for &(m, k, n) in shapes {
         let label = format!("[{m}, {k}] @ [{k}, {n}]");
         bar.set_message(label.clone());
-        let workload = MatMulNtWorkload::new(&kernel, m, k, n);
+        let workload = MatMulNtWorkload::<K>::new(m, k, n);
         let samples = workload.compute_samples(BUDGET);
         let flops = (2 * m * k * n) as f64;
         collector.record(&name, label, flops, &samples);

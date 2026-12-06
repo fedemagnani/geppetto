@@ -8,7 +8,7 @@ fn the_first_token_is_sampled_from_the_last_prompt_position() {
     let model = load_tiny_model(true);
     let prompt = [3, 1, 4];
 
-    let config = generation_config(1, None);
+    let config = GenerationConfig::new(1);
     let mut generator = Generator::new(&model, Greedy, config, &prompt).unwrap();
     let generated_token = generator.next_token().unwrap();
 
@@ -26,7 +26,7 @@ fn the_first_token_is_sampled_from_the_last_prompt_position() {
 fn generates_exactly_max_new_tokens() {
     let model = load_tiny_model(true);
     for max_new_tokens in [0, 1, 5] {
-        let config = generation_config(max_new_tokens, None);
+        let config = GenerationConfig::new(max_new_tokens);
         let mut generator = Generator::new(&model, Greedy, config, &[1, 2, 3]).unwrap();
         let tokens = generator.generate_all().unwrap();
         assert_eq!(
@@ -46,11 +46,11 @@ fn generates_exactly_max_new_tokens() {
 fn sampling_the_eos_token_stops_generation() {
     let model = load_tiny_model(true);
     // whatever greedy picks first becomes the stop token
-    let probe_config = generation_config(1, None);
+    let probe_config = GenerationConfig::new(1);
     let mut probe = Generator::new(&model, Greedy, probe_config, &[1]).unwrap();
-    let first_token = probe.next_token().unwrap();
+    let first_token = probe.next_token().unwrap().expect("one token is allowed");
 
-    let eos_config = generation_config(16, first_token);
+    let eos_config = GenerationConfig::new(16).with_eos(first_token);
     let mut generator = Generator::new(&model, Greedy, eos_config, &[1]).unwrap();
     let tokens = generator.generate_all().unwrap();
 
@@ -78,7 +78,7 @@ fn generation_stops_when_the_context_fills_up() {
         .map(|position| position % 11)
         .collect();
 
-    let config = generation_config(100, None);
+    let config = GenerationConfig::new(100);
     let mut generator = Generator::new(&model, Greedy, config, &prompt).unwrap();
     let tokens = generator.generate_all().unwrap();
 
@@ -102,28 +102,23 @@ fn generation_stops_when_the_context_fills_up() {
 #[test]
 fn prompts_that_cannot_be_forwarded_are_rejected() {
     let model = load_tiny_model(true);
-    let config = generation_config(1, None);
+    let config = GenerationConfig::new(1);
     let empty_prompt_result = Generator::new(&model, Greedy, config, &[]);
+    let is_empty_prompt_rejected = matches!(empty_prompt_result, Err(GenerateError::EmptyPrompt));
     assert!(
-        matches!(empty_prompt_result, Err(GenerateError::EmptyPrompt)),
+        is_empty_prompt_rejected,
         "an empty prompt has no last position to sample from"
     );
 
     let n_ctx = model.hparams().n_ctx;
     let overlong_prompt = vec![1; n_ctx + 1];
     let overlong_prompt_result = Generator::new(&model, Greedy, config, &overlong_prompt);
+    let is_overlong_prompt_rejected = matches!(
+        overlong_prompt_result,
+        Err(GenerateError::PromptTooLong { .. })
+    );
     assert!(
-        matches!(
-            overlong_prompt_result,
-            Err(GenerateError::PromptTooLong { .. })
-        ),
+        is_overlong_prompt_rejected,
         "a prompt longer than n_ctx cannot fit in the cache"
     );
-}
-
-fn generation_config(max_new_tokens: usize, eos: Option<TokenId>) -> GenerationConfig {
-    GenerationConfig {
-        max_new_tokens,
-        eos,
-    }
 }

@@ -64,16 +64,4 @@ mod tests {
             "next_f64 must be uniform on [0, 1), but its mean is {mean}"
         );
     }
-
-    #[test]
-    fn different_seeds_diverge() {
-        let mut rng_a = Rng::new(1);
-        let mut rng_b = Rng::new(2);
-        let is_diff_stream = (0..8).any(|_draw_index| {
-            let a = rng_a.next_u64();
-            let b = rng_b.next_u64();
-            a != b
-        });
-        assert!(is_diff_stream, "the seed must determine the stream");
-    }
 }

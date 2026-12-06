@@ -16,8 +16,6 @@ use crate::tokenizer::{TokenId, TokenizerError};
 /// Hold the GPT-2 vocab tables, built and validated once so encode/decode lookups never fail on the alphabet.
 pub struct Vocab {
     bpe_merge_table: BPEMergeTable,
-    /// text <--> token_id
-    text_tokenid_bmap: TextTokenIdBmap,
     /// byte --> token_id
     byte_to_tokenid: ByteToTokenId,
     /// token_id --> bytes
@@ -29,9 +27,8 @@ pub struct Vocab {
 impl Vocab {
     pub const MODEL_KEY: &'static str = "tokenizer.ggml.model";
     pub const MODEL_VALUE: &'static str = "gpt2";
-    pub const MODEL_VALUE_PRE: &'static str = "gpt-2";
-
     pub const PRE_KEY: &'static str = "tokenizer.ggml.pre";
+    pub const PRE_VALUE: &'static str = "gpt-2";
     pub const TOKENS_KEY: &'static str = "tokenizer.ggml.tokens";
     pub const MERGES_KEY: &'static str = "tokenizer.ggml.merges";
     pub const BOS_KEY: &'static str = "tokenizer.ggml.bos_token_id";
@@ -50,7 +47,7 @@ impl Vocab {
         let tokenid_to_bytes = TokenIdToBytes::new(&text_tokenid_bmap, &byte_char_bmap)?;
         let bpe_merge_table = BPEMergeTable::from_merges(merges, &text_tokenid_bmap)?;
 
-        let n_tokens = text_tokenid_bmap.len();
+        let n_tokens = tokenid_to_bytes.len();
         for id in [bos, eos] {
             let is_out_of_range = id as usize >= n_tokens;
             if is_out_of_range {
@@ -59,7 +56,6 @@ impl Vocab {
         }
 
         Ok(Vocab {
-            text_tokenid_bmap,
             bpe_merge_table,
             byte_to_tokenid,
             tokenid_to_bytes,
@@ -71,12 +67,13 @@ impl Vocab {
     pub fn from_gguf(file: &GgufFile) -> Result<Vocab, TokenizerError> {
         let metadata = file.metadata();
         let model = metadata.get_str(Self::MODEL_KEY)?;
-        if model != Self::MODEL_VALUE {
+        let is_unsupported_model = model != Self::MODEL_VALUE;
+        if is_unsupported_model {
             return Err(TokenizerError::UnsupportedModel(model.into()));
         }
         let pretokenizer = metadata.get(Self::PRE_KEY).and_then(|value| value.as_str());
         if let Some(pre) = pretokenizer
-            && pre != Self::MODEL_VALUE_PRE
+            && pre != Self::PRE_VALUE
         {
             return Err(TokenizerError::UnsupportedPretokenizer(pre.into()));
         }
@@ -89,27 +86,22 @@ impl Vocab {
     }
 
     /// Map `byte` to the id of its single-character token, infallible by construction.
-    pub const fn byte_to_id(&self, byte: u8) -> TokenId {
+    pub(super) const fn byte_to_id(&self, byte: u8) -> TokenId {
         self.byte_to_tokenid.get(byte)
     }
 
     /// Apply BPE merges in place on `symbols[tail_start..]`.
-    pub fn apply_bpe_merges(&self, symbols: &mut Vec<TokenId>, tail_start: usize) {
+    pub(super) fn apply_bpe_merges(&self, symbols: &mut Vec<TokenId>, tail_start: usize) {
         self.bpe_merge_table.apply_bpe(symbols, tail_start);
     }
 
     /// Map `id` to its raw bytes, `None` if out of range.
-    pub fn id_to_bytes(&self, id: TokenId) -> Option<&[u8]> {
+    pub(super) fn id_to_bytes(&self, id: TokenId) -> Option<&[u8]> {
         self.tokenid_to_bytes.get(id)
     }
 
-    /// Map `id` to its mapped-space token text.
-    pub fn id_to_text(&self, id: TokenId) -> Option<&str> {
-        self.text_tokenid_bmap.token(id)
-    }
-
     pub fn n_tokens(&self) -> usize {
-        self.text_tokenid_bmap.len()
+        self.tokenid_to_bytes.len()
     }
 
     pub const fn bos(&self) -> TokenId {

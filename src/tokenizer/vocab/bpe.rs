@@ -57,7 +57,7 @@ impl BPEMergeTable {
                 rank: index as u32,
                 merged: merged_id,
             };
-            table.insert(pair, rule);
+            table.insert_if_absent(pair, rule);
         }
         Ok(table)
     }
@@ -67,7 +67,7 @@ impl BPEMergeTable {
     }
 
     /// Insert `merge` for `pair` only if absent, so the lowest rank wins.
-    fn insert(&mut self, pair: TokenPair, merge: Merge) {
+    fn insert_if_absent(&mut self, pair: TokenPair, merge: Merge) {
         self.0.entry(pair).or_insert(merge);
     }
 
@@ -192,7 +192,7 @@ mod tests {
                 rank: rank as u32,
                 merged,
             };
-            table.insert(pair, rule);
+            table.insert_if_absent(pair, rule);
         }
         table
     }

@@ -63,7 +63,8 @@ fn trimmed_stdout_of(program: &str, args: &[&str]) -> Option<String> {
         return None;
     };
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    let is_blank = trimmed.is_empty();
+    if is_blank {
         return None;
     }
     let stdout = trimmed.to_string();
@@ -76,7 +77,8 @@ pub fn peak_rss_bytes() -> Option<u64> {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: `usage` is a valid, correctly sized rusage that cannot fail to fill for RUSAGE_SELF.
     let status_code = unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) };
-    if status_code != 0 {
+    let has_failed = status_code != 0;
+    if has_failed {
         return None;
     }
     let max_rss = usage.ru_maxrss as u64;

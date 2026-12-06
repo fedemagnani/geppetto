@@ -77,9 +77,4 @@ impl HParams {
         }
         Ok(())
     }
-
-    /// Returns the head dimension `n_embd / n_head`, exact since `from_gguf` validates divisibility.
-    pub const fn head_dim(&self) -> usize {
-        self.n_embd / self.n_head
-    }
 }

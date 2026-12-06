@@ -2,9 +2,10 @@
 
 use crate::arena::Arena;
 use crate::gpt2::HParams;
-use crate::gpt2::layout::{Gpt2KvCache, Gpt2Layout, Gpt2Views};
+use crate::gpt2::layout::{Gpt2KvCache, Gpt2Layout, Gpt2ScratchRegions};
+use crate::tensor::MatMulNtKernel;
 
-/// Owns one sequence's arena and cached position count, hides the arena layout, exposes per-pass views.
+/// Owns one sequence's arena and cached position count, hides the arena layout, exposes per-pass regions.
 pub struct Gpt2State {
     layout: Gpt2Layout,
     arena: Arena,
@@ -12,9 +13,9 @@ pub struct Gpt2State {
 }
 
 impl Gpt2State {
-    /// Creates a state sized for `hparams`, `n_vocab` logits and `kernel_scratch` matmul scratch floats.
-    pub fn new(hparams: HParams, n_vocab: usize, kernel_scratch: usize) -> Gpt2State {
-        let layout = Gpt2Layout::new(&hparams, n_vocab, kernel_scratch);
+    /// Creates a state sized for `hparams`, `n_vocab` logits and the matmul scratch `K` asks for.
+    pub fn new<K: MatMulNtKernel>(hparams: HParams, n_vocab: usize) -> Gpt2State {
+        let layout = Gpt2Layout::new::<K>(&hparams, n_vocab);
         let arena = Arena::new(layout.total());
         Gpt2State {
             layout,
@@ -23,14 +24,14 @@ impl Gpt2State {
         }
     }
 
-    /// Commits `n_new` positions and carves the arena for their pass: poisoned scratch views plus the KV cache.
-    pub(crate) fn begin_pass(&mut self, n_new: usize) -> (Gpt2Views<'_>, Gpt2KvCache<'_>) {
+    /// Commits `n_new` more positions to the KV cache.
+    pub(crate) fn advance(&mut self, n_new: usize) {
         self.n_past += n_new;
-        let (mut scratch, persistent) = self.layout.split(&mut self.arena);
-        scratch.poison();
-        let views = self.layout.carve_scratch(scratch);
-        let kv_cache = self.layout.mount_kv_cache(persistent);
-        (views, kv_cache)
+    }
+
+    /// Carves the arena into this pass's scratch regions and the KV cache.
+    pub(crate) fn carve(&mut self) -> (Gpt2ScratchRegions<'_>, Gpt2KvCache<'_>) {
+        self.layout.carve(&mut self.arena)
     }
 
     /// Clears all cached positions, reusing the arena as is.

@@ -1,6 +1,6 @@
 use crate::gguf::{GgufError, GgufFile};
 use crate::gpt2::{HParams, ModelError};
-use crate::tensor::{MatMulNtKernel, WeightTensor};
+use crate::tensor::{MatMulNtKernel, Shape, WeightTensor};
 
 /// Holds one transformer block's weights, the four linear ones packed through [`MatMulNtKernel::pack`].
 pub struct Gpt2TransformerWeights<K: MatMulNtKernel> {
@@ -30,30 +30,16 @@ pub struct Gpt2Weights<K: MatMulNtKernel> {
     pub output: K::Weights,
     /// Transformer blocks, in evaluation order.
     pub layers: Vec<Gpt2TransformerWeights<K>>,
-    /// Worst-case kernel scratch floats over the packed weights at a full-context prefill.
-    pub kernel_scratch_len: usize,
 }
 
 const TOKEN_EMBD: &str = "token_embd.weight";
 
 impl<K: MatMulNtKernel> Gpt2Weights<K> {
-    /// Loads all weights from a GGUF file, packing the linear ones through `kernel`.
+    /// Loads all weights from a GGUF file, packing the linear ones through `K`.
     #[hotpath::measure]
-    pub fn from_gguf(
-        file: &GgufFile,
-        hparams: &HParams,
-        kernel: &K,
-    ) -> Result<Gpt2Weights<K>, ModelError> {
+    pub fn from_gguf(file: &GgufFile, hparams: &HParams) -> Result<Gpt2Weights<K>, ModelError> {
         let n_embd = hparams.n_embd;
         let n_ff = hparams.n_ff;
-        let mut kernel_scratch_len = 0;
-        let mut pack = |weight: WeightTensor| {
-            let n_in = weight.cols();
-            let n_out = weight.rows();
-            let weight_scratch_len = kernel.scratch_len(hparams.n_ctx, n_in, n_out);
-            kernel_scratch_len = kernel_scratch_len.max(weight_scratch_len);
-            kernel.pack(weight)
-        };
 
         let token_embd_info = file
             .tensor(TOKEN_EMBD)
@@ -67,9 +53,9 @@ impl<K: MatMulNtKernel> Gpt2Weights<K> {
         let output_info = file.tensor("output.weight");
         let output = match output_info {
             Some(_output_info) => load_weight(file, "output.weight", n_vocab, n_embd)?,
-            None => token_embd.clone(), // tied unembedding
+            None => token_embd.clone(),
         };
-        let output = pack(output);
+        let output = K::pack(output);
 
         let mut layers = Vec::with_capacity(hparams.n_layer);
         for layer_index in 0..hparams.n_layer {
@@ -79,7 +65,6 @@ impl<K: MatMulNtKernel> Gpt2Weights<K> {
             };
             let attn_norm_w = load_block_weight("attn_norm.weight", 1, n_embd)?;
             let attn_norm_b = load_block_weight("attn_norm.bias", 1, n_embd)?;
-            // rows stack the q | k | v weight matrices
             let attn_qkv_w = load_block_weight("attn_qkv.weight", 3 * n_embd, n_embd)?;
             let attn_qkv_b = load_block_weight("attn_qkv.bias", 1, 3 * n_embd)?;
             let attn_out_w = load_block_weight("attn_output.weight", n_embd, n_embd)?;
@@ -90,10 +75,10 @@ impl<K: MatMulNtKernel> Gpt2Weights<K> {
             let ffn_up_b = load_block_weight("ffn_up.bias", 1, n_ff)?;
             let ffn_down_w = load_block_weight("ffn_down.weight", n_embd, n_ff)?;
             let ffn_down_b = load_block_weight("ffn_down.bias", 1, n_embd)?;
-            let attn_qkv_w = pack(attn_qkv_w);
-            let attn_out_w = pack(attn_out_w);
-            let ffn_up_w = pack(ffn_up_w);
-            let ffn_down_w = pack(ffn_down_w);
+            let attn_qkv_w = K::pack(attn_qkv_w);
+            let attn_out_w = K::pack(attn_out_w);
+            let ffn_up_w = K::pack(ffn_up_w);
+            let ffn_down_w = K::pack(ffn_down_w);
             let layer = Gpt2TransformerWeights {
                 attn_norm_w,
                 attn_norm_b,
@@ -118,12 +103,11 @@ impl<K: MatMulNtKernel> Gpt2Weights<K> {
             output_norm_b,
             output,
             layers,
-            kernel_scratch_len,
         })
     }
 
     /// Returns the vocabulary size, the token embedding's row count.
-    pub fn vocabulary_size(&self) -> usize {
+    pub fn n_vocab(&self) -> usize {
         self.token_embd.rows()
     }
 }
@@ -142,23 +126,19 @@ fn load_weight(
         .dtype()
         .ok_or_else(|| GgufError::UnsupportedTensorType {
             name: name.into(),
-            type_id: info.type_id,
+            type_id: info.type_id(),
         })?;
-    let shape = info.dims_to_shape();
-    let got_rows = shape.rows();
-    let got_cols = shape.cols();
-    let is_diff_rows = got_rows != want_rows;
-    let is_diff_cols = got_cols != want_cols;
-    if is_diff_rows || is_diff_cols {
+    let got = info.dims_to_shape();
+    let want = Shape::new(want_rows, want_cols);
+    let is_diff_shape = got != want;
+    if is_diff_shape {
         return Err(ModelError::ShapeMismatch {
             name: name.into(),
-            got_rows,
-            got_cols,
-            want_rows,
-            want_cols,
+            got,
+            want,
         });
     }
     let bytes = file.tensor_data(name)?;
-    let weight = WeightTensor::from_gguf_bytes(dtype, shape, bytes)?;
+    let weight = WeightTensor::from_gguf_bytes(dtype, got, bytes)?;
     Ok(weight)
 }
