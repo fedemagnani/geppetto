@@ -113,17 +113,13 @@ impl Harness {
         let prompt = self.prompt(prompt_len);
         let config = GenerationConfig::new(new_tokens + 1);
         let mut generator = Generator::new(&self.model, Greedy, config, &prompt)?;
-        let _untimed_prefill_token = generator.next_token()?;
+        let _untimed_prefill_token = generator.next().transpose()?;
 
         let allocs_before = alloc::is_installed().then(AllocStats::now);
         let started = Instant::now();
         let mut produced_tokens = 0;
-        for _step_index in 0..new_tokens {
-            let next_token = generator.next_token()?;
-            let is_exhausted = next_token.is_none();
-            if is_exhausted {
-                break;
-            }
+        for token in generator.by_ref().take(new_tokens) {
+            let _decoded_token = token?;
             produced_tokens += 1;
         }
         let elapsed = started.elapsed();
@@ -145,7 +141,7 @@ impl Harness {
 
         let allocs_before = alloc::is_installed().then(AllocStats::now);
         let started = Instant::now();
-        let token = generator.next_token()?;
+        let token = generator.next().transpose()?;
         let elapsed = started.elapsed();
         let allocs = allocs_before.map(|before| AllocStats::now().since(before));
 

@@ -10,7 +10,7 @@ fn the_first_token_is_sampled_from_the_last_prompt_position() {
 
     let config = GenerationConfig::new(1);
     let mut generator = Generator::new(&model, Greedy, config, &prompt).unwrap();
-    let generated_token = generator.next_token().unwrap();
+    let generated_token = generator.next().transpose().unwrap();
 
     let mut state = model.new_state();
     let last_position_logits = model.forward(&mut state, &prompt).unwrap();
@@ -28,7 +28,7 @@ fn generates_exactly_max_new_tokens() {
     for max_new_tokens in [0, 1, 5] {
         let config = GenerationConfig::new(max_new_tokens);
         let mut generator = Generator::new(&model, Greedy, config, &[1, 2, 3]).unwrap();
-        let tokens = generator.generate_all().unwrap();
+        let tokens = generator.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
         assert_eq!(
             tokens.len(),
             max_new_tokens,
@@ -48,11 +48,11 @@ fn sampling_the_eos_token_stops_generation() {
     // whatever greedy picks first becomes the stop token
     let probe_config = GenerationConfig::new(1);
     let mut probe = Generator::new(&model, Greedy, probe_config, &[1]).unwrap();
-    let first_token = probe.next_token().unwrap().expect("one token is allowed");
+    let first_token = probe.next().expect("one token is allowed").unwrap();
 
     let eos_config = GenerationConfig::new(16).with_eos(first_token);
     let mut generator = Generator::new(&model, Greedy, eos_config, &[1]).unwrap();
-    let tokens = generator.generate_all().unwrap();
+    let tokens = generator.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
 
     assert!(
         tokens.is_empty(),
@@ -80,7 +80,7 @@ fn generation_stops_when_the_context_fills_up() {
 
     let config = GenerationConfig::new(100);
     let mut generator = Generator::new(&model, Greedy, config, &prompt).unwrap();
-    let tokens = generator.generate_all().unwrap();
+    let tokens = generator.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
 
     assert_eq!(
         tokens.len(),
