@@ -16,24 +16,28 @@ struct Cli {
 
 fn main() -> ExitCode {
     let args = Cli::parse();
-    match run(&args) {
+    match print_token_ids(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("tokenize: {}: {err}", args.model.display());
+            let model_path = args.model.display();
+            eprintln!("tokenize: {model_path}: {err}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(args: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+fn print_token_ids(args: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let file = GgufFile::open(&args.model)?;
     let tokenizer = Tokenizer::from_gguf(&file)?;
 
     let ids = tokenizer.encode(&args.text)?;
-    println!("{} tokens", ids.len());
+    let n_tokens = ids.len();
+    println!("{n_tokens} tokens");
     for &id in &ids {
-        println!("  {id:>6} -> {:?}", tokenizer.decode_lossy(&[id])?);
+        let token_text = tokenizer.decode_lossy(&[id])?;
+        println!("  {id:>6} -> {token_text:?}");
     }
-    println!("round trip: {:?}", tokenizer.decode_lossy(&ids)?);
+    let round_trip = tokenizer.decode_lossy(&ids)?;
+    println!("round trip: {round_trip:?}");
     Ok(())
 }

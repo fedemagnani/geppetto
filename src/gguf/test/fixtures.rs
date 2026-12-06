@@ -1,56 +1,43 @@
-//! Test-only GGUF writer: builds fixture files in memory. Kept minimal; it
-//! graduates to a real writer module when the HF import epoch needs one.
+//! Writes GGUF fixture files in memory for tests.
 
-use crate::gguf::{ArrayValue, MAGIC, MetadataTable, Value};
+use crate::gguf::{ArrayValue, MAGIC, MetadataTable, Value, ValueType};
 
-pub struct FixtureTensor {
-    pub name: String,
-    pub dims: Vec<u64>,
-    pub type_id: u32,
-    pub data: Vec<u8>,
+/// Holds one tensor to serialize: its table entry and its raw data.
+struct FixtureTensor {
+    name: String,
+    dims: Vec<u64>,
+    type_id: u32,
+    data: Vec<u8>,
     /// Overrides the computed sequential offset, to craft malformed layouts.
-    pub offset_override: Option<u64>,
+    offset_override: Option<u64>,
 }
 
+const SUPPORTED_VERSION: u32 = 3;
+
+/// Builds GGUF bytes from metadata and tensors, padding offsets to the alignment like a real writer.
 pub struct FixtureBuilder {
-    version: u32,
     alignment: Option<u32>,
     kvs: Vec<(String, Value)>,
-    /// Serialized verbatim after `kvs`, counted in `n_kv`; lets tests craft
-    /// entries the typed API refuses to build (e.g. nested arrays).
-    raw_kvs: Vec<Vec<u8>>,
     tensors: Vec<FixtureTensor>,
 }
 
 impl FixtureBuilder {
     pub fn new() -> FixtureBuilder {
         FixtureBuilder {
-            version: 3,
             alignment: None,
             kvs: Vec::new(),
-            raw_kvs: Vec::new(),
             tensors: Vec::new(),
         }
     }
 
-    pub fn version(mut self, version: u32) -> Self {
-        self.version = version;
-        self
-    }
-
-    /// Emits a `general.alignment` key; also used to compute tensor offsets.
-    pub fn alignment(mut self, alignment: u32) -> Self {
+    /// Sets the emitted `general.alignment`, also used to pad tensor offsets.
+    pub fn with_alignment(mut self, alignment: u32) -> Self {
         self.alignment = Some(alignment);
         self
     }
 
     pub fn kv(mut self, key: &str, value: Value) -> Self {
         self.kvs.push((key.into(), value));
-        self
-    }
-
-    pub fn raw_kv(mut self, bytes: Vec<u8>) -> Self {
-        self.raw_kvs.push(bytes);
         self
     }
 
@@ -88,49 +75,50 @@ impl FixtureBuilder {
     }
 
     pub fn build(&self) -> Vec<u8> {
-        let alignment = u64::from(
-            self.alignment
-                .unwrap_or(MetadataTable::DEFAULT_ALIGNMENT as u32),
-        );
+        let alignment_u32 = self
+            .alignment
+            .unwrap_or(MetadataTable::DEFAULT_ALIGNMENT as u32);
+        let alignment = u64::from(alignment_u32);
         let mut out = Vec::new();
         out.extend_from_slice(&MAGIC);
-        w_u32(&mut out, self.version);
-        w_u64(&mut out, self.tensors.len() as u64);
-        let n_kv = self.kvs.len() + self.raw_kvs.len() + usize::from(self.alignment.is_some());
-        w_u64(&mut out, n_kv as u64);
+        write_u32(&mut out, SUPPORTED_VERSION);
+        write_u64(&mut out, self.tensors.len() as u64);
+        let has_alignment_kv = self.alignment.is_some();
+        let n_kv = self.kvs.len() + usize::from(has_alignment_kv);
+        write_u64(&mut out, n_kv as u64);
 
-        if let Some(a) = self.alignment {
-            w_string(&mut out, MetadataTable::ALIGNMENT_KEY);
-            w_u32(&mut out, 4); // u32 type id
-            w_u32(&mut out, a);
+        if let Some(alignment_kv) = self.alignment {
+            write_string(&mut out, MetadataTable::ALIGNMENT_KEY);
+            write_u32(&mut out, ValueType::U32 as u32);
+            write_u32(&mut out, alignment_kv);
         }
         for (key, value) in &self.kvs {
-            w_string(&mut out, key);
-            w_value(&mut out, value);
-        }
-        for raw in &self.raw_kvs {
-            out.extend_from_slice(raw);
+            write_string(&mut out, key);
+            write_value(&mut out, value);
         }
 
-        // sequential offsets, each tensor padded to the alignment
-        let mut offset: u64 = 0;
-        for t in &self.tensors {
-            w_string(&mut out, &t.name);
-            w_u32(&mut out, t.dims.len() as u32);
-            for &d in &t.dims {
-                w_u64(&mut out, d);
+        let mut next_offset: u64 = 0;
+        for tensor in &self.tensors {
+            write_string(&mut out, &tensor.name);
+            write_u32(&mut out, tensor.dims.len() as u32);
+            for &dim in &tensor.dims {
+                write_u64(&mut out, dim);
             }
-            w_u32(&mut out, t.type_id);
-            w_u64(&mut out, t.offset_override.unwrap_or(offset));
-            offset += (t.data.len() as u64).div_ceil(alignment) * alignment;
+            write_u32(&mut out, tensor.type_id);
+            let tensor_offset = tensor.offset_override.unwrap_or(next_offset);
+            write_u64(&mut out, tensor_offset);
+            // next_offset += ceil(len / alignment) * alignment
+            let padded_len = (tensor.data.len() as u64).next_multiple_of(alignment);
+            next_offset += padded_len;
         }
 
-        if !self.tensors.is_empty() {
-            let data_start = (out.len() as u64).div_ceil(alignment) * alignment;
+        let has_tensors = !self.tensors.is_empty();
+        if has_tensors {
+            let data_start = (out.len() as u64).next_multiple_of(alignment);
             out.resize(data_start as usize, 0);
-            for t in &self.tensors {
-                out.extend_from_slice(&t.data);
-                let padded = (out.len() as u64).div_ceil(alignment) * alignment;
+            for tensor in &self.tensors {
+                out.extend_from_slice(&tensor.data);
+                let padded = (out.len() as u64).next_multiple_of(alignment);
                 out.resize(padded as usize, 0);
             }
         }
@@ -138,66 +126,73 @@ impl FixtureBuilder {
     }
 }
 
-pub fn w_u32(out: &mut Vec<u8>, v: u32) {
-    out.extend_from_slice(&v.to_le_bytes());
+fn write_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
 }
 
-pub fn w_u64(out: &mut Vec<u8>, v: u64) {
-    out.extend_from_slice(&v.to_le_bytes());
+fn write_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_le_bytes());
 }
 
-pub fn w_string(out: &mut Vec<u8>, s: &str) {
-    w_u64(out, s.len() as u64);
-    out.extend_from_slice(s.as_bytes());
+fn write_string(out: &mut Vec<u8>, string: &str) {
+    write_u64(out, string.len() as u64);
+    out.extend_from_slice(string.as_bytes());
 }
 
-fn w_value(out: &mut Vec<u8>, value: &Value) {
-    w_u32(out, value.value_type().id());
+fn write_value(out: &mut Vec<u8>, value: &Value) {
+    let type_id = value.value_type() as u32;
+    write_u32(out, type_id);
     match value {
-        Value::U8(v) => out.push(*v),
-        Value::I8(v) => out.push(*v as u8),
-        Value::U16(v) => out.extend_from_slice(&v.to_le_bytes()),
-        Value::I16(v) => out.extend_from_slice(&v.to_le_bytes()),
-        Value::U32(v) => out.extend_from_slice(&v.to_le_bytes()),
-        Value::I32(v) => out.extend_from_slice(&v.to_le_bytes()),
-        Value::F32(v) => out.extend_from_slice(&v.to_le_bytes()),
-        Value::Bool(v) => out.push(u8::from(*v)),
-        Value::String(v) => w_string(out, v),
-        Value::U64(v) => out.extend_from_slice(&v.to_le_bytes()),
-        Value::I64(v) => out.extend_from_slice(&v.to_le_bytes()),
-        Value::F64(v) => out.extend_from_slice(&v.to_le_bytes()),
-        Value::Array(arr) => {
-            w_u32(out, arr.elem_type().id());
-            w_u64(out, arr.len() as u64);
-            match arr {
-                ArrayValue::U8(v) => out.extend_from_slice(v),
-                ArrayValue::I8(v) => v.iter().for_each(|x| out.push(*x as u8)),
-                ArrayValue::U16(v) => v
+        Value::U8(scalar) => out.push(*scalar),
+        Value::I8(scalar) => out.push(*scalar as u8),
+        Value::U16(scalar) => out.extend_from_slice(&scalar.to_le_bytes()),
+        Value::I16(scalar) => out.extend_from_slice(&scalar.to_le_bytes()),
+        Value::U32(scalar) => out.extend_from_slice(&scalar.to_le_bytes()),
+        Value::I32(scalar) => out.extend_from_slice(&scalar.to_le_bytes()),
+        Value::F32(scalar) => out.extend_from_slice(&scalar.to_le_bytes()),
+        Value::Bool(scalar) => out.push(u8::from(*scalar)),
+        Value::String(scalar) => write_string(out, scalar),
+        Value::U64(scalar) => out.extend_from_slice(&scalar.to_le_bytes()),
+        Value::I64(scalar) => out.extend_from_slice(&scalar.to_le_bytes()),
+        Value::F64(scalar) => out.extend_from_slice(&scalar.to_le_bytes()),
+        Value::Array(array) => {
+            let elem_type_id = array.elem_type() as u32;
+            let array_len = array.len() as u64;
+            write_u32(out, elem_type_id);
+            write_u64(out, array_len);
+            match array {
+                ArrayValue::U8(elements) => out.extend_from_slice(elements),
+                ArrayValue::I8(elements) => elements.iter().for_each(|elem| out.push(*elem as u8)),
+                ArrayValue::U16(elements) => elements
                     .iter()
-                    .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
-                ArrayValue::I16(v) => v
+                    .for_each(|elem| out.extend_from_slice(&elem.to_le_bytes())),
+                ArrayValue::I16(elements) => elements
                     .iter()
-                    .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
-                ArrayValue::U32(v) => v
+                    .for_each(|elem| out.extend_from_slice(&elem.to_le_bytes())),
+                ArrayValue::U32(elements) => elements
                     .iter()
-                    .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
-                ArrayValue::I32(v) => v
+                    .for_each(|elem| out.extend_from_slice(&elem.to_le_bytes())),
+                ArrayValue::I32(elements) => elements
                     .iter()
-                    .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
-                ArrayValue::F32(v) => v
+                    .for_each(|elem| out.extend_from_slice(&elem.to_le_bytes())),
+                ArrayValue::F32(elements) => elements
                     .iter()
-                    .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
-                ArrayValue::Bool(v) => v.iter().for_each(|x| out.push(u8::from(*x))),
-                ArrayValue::String(v) => v.iter().for_each(|x| w_string(out, x)),
-                ArrayValue::U64(v) => v
+                    .for_each(|elem| out.extend_from_slice(&elem.to_le_bytes())),
+                ArrayValue::Bool(elements) => {
+                    elements.iter().for_each(|elem| out.push(u8::from(*elem)))
+                }
+                ArrayValue::String(elements) => {
+                    elements.iter().for_each(|elem| write_string(out, elem))
+                }
+                ArrayValue::U64(elements) => elements
                     .iter()
-                    .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
-                ArrayValue::I64(v) => v
+                    .for_each(|elem| out.extend_from_slice(&elem.to_le_bytes())),
+                ArrayValue::I64(elements) => elements
                     .iter()
-                    .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
-                ArrayValue::F64(v) => v
+                    .for_each(|elem| out.extend_from_slice(&elem.to_le_bytes())),
+                ArrayValue::F64(elements) => elements
                     .iter()
-                    .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
+                    .for_each(|elem| out.extend_from_slice(&elem.to_le_bytes())),
             }
         }
     }

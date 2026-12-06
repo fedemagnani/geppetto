@@ -1,17 +1,8 @@
-//! Matmul and elementwise-add drivers, one per file: free functions over
-//! views ([`matmul_nt`], [`matmul_nn`], [`matmul_nn_causal`], [`add`]).
-//! The lane-arithmetic strategies the kernels share live in `mul_add`.
-//! Nonlinear functions live in `activation`, parametrized layers in `layer`.
+//! Provides matmul and elementwise-add ops over views, plus the `mul_add` lane arithmetic kernels share.
 
 mod add;
-mod mul;
-mod mul_add;
+pub mod mul;
+pub mod mul_add;
 
 pub use add::add;
-pub use mul::{
-    DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductAutoVec, DotProductNaive,
-    MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtNaive, MatMulNtNeonTiled,
-    MatMulNtPackedNeon, MatMulNtTiled, MatMulNtTiledFma, MatMulNtTiledUnfused, MatmulNtKernel,
-    PackedPanels, matmul_nn, matmul_nn_causal, matmul_nt,
-};
-pub use mul_add::{Fma, Unfused};
+pub use mul::matmul_nn_causal;

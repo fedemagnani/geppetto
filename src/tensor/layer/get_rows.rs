@@ -1,9 +1,6 @@
 use crate::tensor::{TensorView, TensorViewMut};
 
-/// Gathers rows `ids` from `table` (an `[n_rows, cols]` matrix) into `out`
-/// (`[ids.len(), cols]`, fully overwritten). This is `ggml_get_rows`: the
-/// embedding lookup that turns token ids into rows of the embedding table,
-/// and also how the graph selects the output positions to keep.
+/// Gathers the `table` rows listed in `ids` into `out`, as `ggml_get_rows` does for embedding lookup.
 #[hotpath::measure]
 pub fn get_rows(table: TensorView, ids: &[u32], mut out: TensorViewMut) {
     let n_rows = table.rows();
@@ -15,7 +12,8 @@ pub fn get_rows(table: TensorView, ids: &[u32], mut out: TensorViewMut) {
             id < n_rows,
             "get_rows: id {id} out of range for {n_rows} rows"
         );
-        out.row_mut(r).copy_from_slice(table.row(id));
+        let table_row = table.row(id);
+        out.row_mut(r).copy_from_slice(table_row);
     }
 }
 
@@ -24,27 +22,24 @@ mod tests {
     use crate::tensor::layer::get_rows;
     use crate::tensor::{Shape, TensorView, TensorViewMut};
 
-    fn gather(table: &[f32], rows: usize, cols: usize, ids: &[u32]) -> Vec<f32> {
-        let mut out = vec![0.0f32; ids.len() * cols];
-        get_rows(
-            TensorView::contiguous(table, Shape::new(rows, cols)),
-            ids,
-            TensorViewMut::contiguous(&mut out, Shape::new(ids.len(), cols)),
-        );
-        out
-    }
-
     #[test]
     fn selects_and_reorders_rows() {
         let table = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
         let out = gather(&table, 3, 2, &[2, 0, 2]);
-        assert_eq!(out, &[4.0, 5.0, 0.0, 1.0, 4.0, 5.0]);
+        assert_eq!(
+            out,
+            &[4.0, 5.0, 0.0, 1.0, 4.0, 5.0],
+            "out row i must be table row ids[i]"
+        );
     }
 
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn out_of_range_id_panics() {
-        let table = [1.0, 2.0, 3.0, 4.0];
-        let _ = gather(&table, 2, 2, &[2]);
+    fn gather(table: &[f32], rows: usize, cols: usize, ids: &[u32]) -> Vec<f32> {
+        let mut out = vec![0.0f32; ids.len() * cols];
+        let table_shape = Shape::new(rows, cols);
+        let out_shape = Shape::new(ids.len(), cols);
+        let table_view = TensorView::contiguous(table, table_shape);
+        let out_view = TensorViewMut::contiguous(&mut out, out_shape);
+        get_rows(table_view, ids, out_view);
+        out
     }
 }

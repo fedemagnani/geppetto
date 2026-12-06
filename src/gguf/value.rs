@@ -1,62 +1,24 @@
-/// Metadata value type identifiers, as encoded in the file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display)]
+/// Identifies a metadata value's type, as encoded in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::FromRepr)]
 #[strum(serialize_all = "lowercase")]
+#[repr(u32)]
 pub enum ValueType {
-    U8,
-    I8,
-    U16,
-    I16,
-    U32,
-    I32,
-    F32,
-    Bool,
-    String,
-    Array,
-    U64,
-    I64,
-    F64,
+    U8 = 0,
+    I8 = 1,
+    U16 = 2,
+    I16 = 3,
+    U32 = 4,
+    I32 = 5,
+    F32 = 6,
+    Bool = 7,
+    String = 8,
+    Array = 9,
+    U64 = 10,
+    I64 = 11,
+    F64 = 12,
 }
 
-impl ValueType {
-    pub const fn from_id(id: u32) -> Option<ValueType> {
-        Some(match id {
-            0 => ValueType::U8,
-            1 => ValueType::I8,
-            2 => ValueType::U16,
-            3 => ValueType::I16,
-            4 => ValueType::U32,
-            5 => ValueType::I32,
-            6 => ValueType::F32,
-            7 => ValueType::Bool,
-            8 => ValueType::String,
-            9 => ValueType::Array,
-            10 => ValueType::U64,
-            11 => ValueType::I64,
-            12 => ValueType::F64,
-            _ => return None,
-        })
-    }
-
-    pub const fn id(self) -> u32 {
-        match self {
-            ValueType::U8 => 0,
-            ValueType::I8 => 1,
-            ValueType::U16 => 2,
-            ValueType::I16 => 3,
-            ValueType::U32 => 4,
-            ValueType::I32 => 5,
-            ValueType::F32 => 6,
-            ValueType::Bool => 7,
-            ValueType::String => 8,
-            ValueType::Array => 9,
-            ValueType::U64 => 10,
-            ValueType::I64 => 11,
-            ValueType::F64 => 12,
-        }
-    }
-}
-
-/// A single metadata value.
+/// Holds a single metadata value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     U8(u8),
@@ -74,8 +36,7 @@ pub enum Value {
     F64(f64),
 }
 
-/// A homogeneous metadata array. Arrays of arrays are not supported, matching
-/// the C++ reader.
+/// Holds a homogeneous metadata array value; nested arrays are unsupported, matching the C++ reader.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ArrayValue {
     U8(Vec<u8>),
@@ -95,78 +56,50 @@ pub enum ArrayValue {
 impl Value {
     pub const fn value_type(&self) -> ValueType {
         match self {
-            Value::U8(_) => ValueType::U8,
-            Value::I8(_) => ValueType::I8,
-            Value::U16(_) => ValueType::U16,
-            Value::I16(_) => ValueType::I16,
-            Value::U32(_) => ValueType::U32,
-            Value::I32(_) => ValueType::I32,
-            Value::F32(_) => ValueType::F32,
-            Value::Bool(_) => ValueType::Bool,
-            Value::String(_) => ValueType::String,
-            Value::Array(_) => ValueType::Array,
-            Value::U64(_) => ValueType::U64,
-            Value::I64(_) => ValueType::I64,
-            Value::F64(_) => ValueType::F64,
+            Value::U8(_payload) => ValueType::U8,
+            Value::I8(_payload) => ValueType::I8,
+            Value::U16(_payload) => ValueType::U16,
+            Value::I16(_payload) => ValueType::I16,
+            Value::U32(_payload) => ValueType::U32,
+            Value::I32(_payload) => ValueType::I32,
+            Value::F32(_payload) => ValueType::F32,
+            Value::Bool(_payload) => ValueType::Bool,
+            Value::String(_payload) => ValueType::String,
+            Value::Array(_payload) => ValueType::Array,
+            Value::U64(_payload) => ValueType::U64,
+            Value::I64(_payload) => ValueType::I64,
+            Value::F64(_payload) => ValueType::F64,
         }
     }
 
-    /// Lossless widening: any unsigned type that fits in u32.
+    /// Widens any unsigned value that fits losslessly into a u32.
     pub const fn as_u32(&self) -> Option<u32> {
-        match *self {
-            Value::U8(v) => Some(v as u32),
-            Value::U16(v) => Some(v as u32),
-            Value::U32(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    /// Lossless widening: any unsigned type.
-    pub const fn as_u64(&self) -> Option<u64> {
-        match *self {
-            Value::U8(v) => Some(v as u64),
-            Value::U16(v) => Some(v as u64),
-            Value::U32(v) => Some(v as u64),
-            Value::U64(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    /// Lossless widening: any signed type that fits in i32.
-    pub const fn as_i32(&self) -> Option<i32> {
-        match *self {
-            Value::I8(v) => Some(v as i32),
-            Value::I16(v) => Some(v as i32),
-            Value::I32(v) => Some(v),
-            _ => None,
+        match self {
+            Value::U8(unsigned) => Some(*unsigned as u32),
+            Value::U16(unsigned) => Some(*unsigned as u32),
+            Value::U32(unsigned) => Some(*unsigned),
+            _other_variant => None,
         }
     }
 
     pub const fn as_f32(&self) -> Option<f32> {
-        match *self {
-            Value::F32(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    pub const fn as_bool(&self) -> Option<bool> {
-        match *self {
-            Value::Bool(v) => Some(v),
-            _ => None,
+        match self {
+            Value::F32(float) => Some(*float),
+            _other_variant => None,
         }
     }
 
     pub fn as_str(&self) -> Option<&str> {
         match self {
-            Value::String(v) => Some(v),
-            _ => None,
+            Value::String(string) => Some(string),
+            _other_variant => None,
         }
     }
 
     pub const fn as_array(&self) -> Option<&ArrayValue> {
         match self {
-            Value::Array(v) => Some(v),
-            _ => None,
+            Value::Array(array) => Some(array),
+            _other_variant => None,
         }
     }
 }
@@ -174,35 +107,35 @@ impl Value {
 impl ArrayValue {
     pub const fn elem_type(&self) -> ValueType {
         match self {
-            ArrayValue::U8(_) => ValueType::U8,
-            ArrayValue::I8(_) => ValueType::I8,
-            ArrayValue::U16(_) => ValueType::U16,
-            ArrayValue::I16(_) => ValueType::I16,
-            ArrayValue::U32(_) => ValueType::U32,
-            ArrayValue::I32(_) => ValueType::I32,
-            ArrayValue::F32(_) => ValueType::F32,
-            ArrayValue::Bool(_) => ValueType::Bool,
-            ArrayValue::String(_) => ValueType::String,
-            ArrayValue::U64(_) => ValueType::U64,
-            ArrayValue::I64(_) => ValueType::I64,
-            ArrayValue::F64(_) => ValueType::F64,
+            ArrayValue::U8(_elements) => ValueType::U8,
+            ArrayValue::I8(_elements) => ValueType::I8,
+            ArrayValue::U16(_elements) => ValueType::U16,
+            ArrayValue::I16(_elements) => ValueType::I16,
+            ArrayValue::U32(_elements) => ValueType::U32,
+            ArrayValue::I32(_elements) => ValueType::I32,
+            ArrayValue::F32(_elements) => ValueType::F32,
+            ArrayValue::Bool(_elements) => ValueType::Bool,
+            ArrayValue::String(_elements) => ValueType::String,
+            ArrayValue::U64(_elements) => ValueType::U64,
+            ArrayValue::I64(_elements) => ValueType::I64,
+            ArrayValue::F64(_elements) => ValueType::F64,
         }
     }
 
     pub fn len(&self) -> usize {
         match self {
-            ArrayValue::U8(v) => v.len(),
-            ArrayValue::I8(v) => v.len(),
-            ArrayValue::U16(v) => v.len(),
-            ArrayValue::I16(v) => v.len(),
-            ArrayValue::U32(v) => v.len(),
-            ArrayValue::I32(v) => v.len(),
-            ArrayValue::F32(v) => v.len(),
-            ArrayValue::Bool(v) => v.len(),
-            ArrayValue::String(v) => v.len(),
-            ArrayValue::U64(v) => v.len(),
-            ArrayValue::I64(v) => v.len(),
-            ArrayValue::F64(v) => v.len(),
+            ArrayValue::U8(elements) => elements.len(),
+            ArrayValue::I8(elements) => elements.len(),
+            ArrayValue::U16(elements) => elements.len(),
+            ArrayValue::I16(elements) => elements.len(),
+            ArrayValue::U32(elements) => elements.len(),
+            ArrayValue::I32(elements) => elements.len(),
+            ArrayValue::F32(elements) => elements.len(),
+            ArrayValue::Bool(elements) => elements.len(),
+            ArrayValue::String(elements) => elements.len(),
+            ArrayValue::U64(elements) => elements.len(),
+            ArrayValue::I64(elements) => elements.len(),
+            ArrayValue::F64(elements) => elements.len(),
         }
     }
 
@@ -212,29 +145,8 @@ impl ArrayValue {
 
     pub fn as_str_slice(&self) -> Option<&[String]> {
         match self {
-            ArrayValue::String(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    pub fn as_u32_slice(&self) -> Option<&[u32]> {
-        match self {
-            ArrayValue::U32(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    pub fn as_i32_slice(&self) -> Option<&[i32]> {
-        match self {
-            ArrayValue::I32(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    pub fn as_f32_slice(&self) -> Option<&[f32]> {
-        match self {
-            ArrayValue::F32(v) => Some(v),
-            _ => None,
+            ArrayValue::String(strings) => Some(strings),
+            _other_variant => None,
         }
     }
 }

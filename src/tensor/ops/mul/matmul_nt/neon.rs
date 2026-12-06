@@ -1,77 +1,44 @@
-//! The hand-vectorized tile: the register-tiled GEMV of `tiled` with the
-//! vectors spelled as NEON intrinsics instead of hinted to the
-//! autovectorizer.
-//!
-//! Exists because the autovectorized tile falls off a cliff past 2 rows:
-//! the emitted assembly shows LLVM keeping a `[[f32; 16]; 2]` accumulator
-//! block in registers (the ideal 8-`fmla.4s` loop) but compiling the same
-//! code at 4 rows to fully scalar `fmadd`s round-tripping every lane
-//! through the stack. Intrinsics make the register intent explicit:
-//! `float32x4_t` accumulators, `vld1q_f32` loads, one `vfmaq_f32` per
-//! lane vector. Whether that recovers the wider tiles is exactly what the
-//! bench and the emitted assembly are asked to verify.
-//!
-//! Like the rest of the crate's constants, this module assumes the aarch64
-//! NEON machine it is researched on; it is not `cfg`-gated.
+//! Provides the NEON-intrinsics register-tiled GEMV kernel.
 
-use std::arch::aarch64::{vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
+use std::arch::aarch64::{float32x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
 
-use super::{DotProduct, DotProductAutoVec};
+use super::{DotProduct, DotProductAutoVec, FLOATS_IN_VECTOR, assert_matmul_nt_shapes};
 use crate::tensor::ops::mul_add::Fma;
-use crate::tensor::{MatmulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
+use crate::tensor::{MatMulNtKernel, TensorView, TensorViewMut, WeightTensor};
 
-/// f32 lanes in one 128-bit NEON vector.
-const FLOATS_IN_VECTOR: usize = 4;
-
-/// The intrinsics tile: `ROWS` weight rows per loaded `a` chunk, `VECS`
-/// accumulator vectors (of 4 lanes each) per row. Raw weights, zero
-/// scratch, fused lanes by construction -- `fmla` is what the intrinsic
-/// is. The register budget is exact rather than hoped-for:
-/// `ROWS x VECS` accumulators + `VECS` loaded `a` vectors must stay
-/// within the 32-register NEON file, `(ROWS + 1) x VECS <= 32`.
+/// Computes matmul_nt NEON-tiled: `ROWS` weight rows x `VECS` fused accumulator vectors per tile, `(ROWS + 1) * VECS <= 32`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MatMulNtNeonTiled<const ROWS: usize = 4, const VECS: usize = 4>;
 
-impl<const ROWS: usize, const VECS: usize> MatmulNtKernel for MatMulNtNeonTiled<ROWS, VECS> {
+impl<const ROWS: usize, const VECS: usize> MatMulNtKernel for MatMulNtNeonTiled<ROWS, VECS> {
     type Weights = WeightTensor;
 
-    fn pack(&self, b: WeightTensor) -> WeightTensor {
+    fn pack(b: WeightTensor) -> WeightTensor {
         b
     }
 
-    fn scratch_len(&self, _m: usize, _k: usize, _n: usize) -> usize {
+    fn scratch_len(_m: usize, _k: usize, _n: usize) -> usize {
         0
     }
 
-    fn matmul_nt(&self, a: TensorView, b: &WeightTensor, out: TensorViewMut, _scratch: &mut [f32]) {
-        matmul_nt_neon::<ROWS, VECS>(a, b.view(), out);
+    fn matmul_nt(a: TensorView, b: &WeightTensor, out: TensorViewMut, _scratch: &mut [f32]) {
+        let b_view = b.view();
+        matmul_nt_neon::<ROWS, VECS>(a, b_view, out);
     }
 }
 
-/// The driver: identical convention, asserts and tail policy to the
-/// autovectorized tiled driver -- remainder rows fall back to the best
-/// single-row dot.
+/// Computes matmul_nt `ROWS` outputs per NEON tile, falling back to the autovec FMA dot for the `n % ROWS` tail.
 #[hotpath::measure]
 fn matmul_nt_neon<const ROWS: usize, const VECS: usize>(
     a: TensorView,
     b: TensorView,
     mut out: TensorViewMut,
 ) {
-    let (m, k, n) = (a.rows(), a.cols(), b.rows());
-    assert_eq!(
-        k,
-        b.cols(),
-        "matmul_nt: contracted dim mismatch, {} vs {}",
-        a.shape(),
-        b.shape(),
-    );
-    assert_eq!(
-        out.shape(),
-        Shape::new(m, n),
-        "matmul_nt: out must be [{m}, {n}], got {}",
-        out.shape(),
-    );
+    let (a_shape, b_shape, out_shape) = (a.shape(), b.shape(), out.shape());
+    assert_matmul_nt_shapes(a_shape, b_shape, out_shape);
+    let (m, n) = (a.rows(), b.rows());
 
+    // n_tiled = floor(n / ROWS) * ROWS
     let n_tiled = n / ROWS * ROWS;
     for i in 0..m {
         let a_row = a.row(i);
@@ -83,33 +50,31 @@ fn matmul_nt_neon<const ROWS: usize, const VECS: usize>(
         }
         let tail = out_row[n_tiled..].iter_mut();
         for (j, slot) in tail.enumerate() {
-            *slot = DotProductAutoVec::<Fma>::dot(a_row, b.row(n_tiled + j));
+            let b_row = b.row(n_tiled + j);
+            *slot = DotProductAutoVec::<Fma>::dot(a_row, b_row);
         }
     }
 }
 
-/// One tile, registers held by hand: load `VECS` `a` vectors once, fold
-/// them into all `ROWS` accumulator blocks with one `vfmaq_f32` per lane
-/// vector, `1 + 1/ROWS` loads per FMA. Const trip counts unroll both
-/// register loops fully. The `k % (4 x VECS)` tail is scalar per row.
+/// Computes one NEON tile: `VECS` `a` vectors loaded once, folded into all `ROWS` accumulator blocks, scalar over the tail.
 #[inline(always)]
 fn tile<const ROWS: usize, const VECS: usize>(
     a_row: &[f32],
     b_rows: &[&[f32]; ROWS],
 ) -> [f32; ROWS] {
     const {
-        assert!(ROWS > 0 && VECS > 0);
+        let is_non_empty_tile = ROWS > 0 && VECS > 0;
+        assert!(is_non_empty_tile);
     }
     let k = a_row.len();
     for b_row in b_rows {
         assert_eq!(b_row.len(), k);
     }
     let lanes = FLOATS_IN_VECTOR * VECS;
+    // k_tiled = floor(k / lanes) * lanes
     let k_tiled = k / lanes * lanes;
 
-    // SAFETY: every `vld1q_f32` reads 4 floats at `base + 4 * v` with
-    // `base + lanes <= k_tiled <= k`; the length asserts above extend
-    // that bound to every `b` row.
+    // SAFETY: loads stay below `base + lanes <= k_tiled <= k`, and every `b` row was asserted to have length `k`.
     unsafe {
         let mut acc = [[vdupq_n_f32(0.0); VECS]; ROWS];
         let a_ptr = a_row.as_ptr();
@@ -132,12 +97,7 @@ fn tile<const ROWS: usize, const VECS: usize>(
         let a_tail = &a_row[k_tiled..];
         let mut sums = [0.0f32; ROWS];
         for (row, sum) in sums.iter_mut().enumerate() {
-            let acc_row = acc[row];
-            let mut vec_sum = acc_row[0];
-            for acc_vec in &acc_row[1..] {
-                vec_sum = vaddq_f32(vec_sum, *acc_vec);
-            }
-            let mut tail_sum = vaddvq_f32(vec_sum);
+            let mut tail_sum = sum_lanes(acc[row]);
             let b_tail = &b_rows[row][k_tiled..];
             for (x, y) in a_tail.iter().zip(b_tail) {
                 tail_sum = x.mul_add(*y, tail_sum);
@@ -145,5 +105,18 @@ fn tile<const ROWS: usize, const VECS: usize>(
             *sum = tail_sum;
         }
         sums
+    }
+}
+
+/// Sums every lane of `VECS` accumulator vectors into one f32.
+#[inline(always)]
+pub(super) fn sum_lanes<const VECS: usize>(vectors: [float32x4_t; VECS]) -> f32 {
+    // SAFETY: NEON is baseline on aarch64 and these intrinsics touch no memory.
+    unsafe {
+        let mut vec_sum = vectors[0];
+        for vector in &vectors[1..] {
+            vec_sum = vaddq_f32(vec_sum, *vector);
+        }
+        vaddvq_f32(vec_sum)
     }
 }

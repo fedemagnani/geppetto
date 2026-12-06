@@ -1,75 +1,60 @@
-//! The measured unit: one kernel x shape cell on synthetic data.
+//! Defines the matmul_nt workload: one kernel x shape cell on synthetic data.
 
 use std::hint::black_box;
 
-use bytes::Bytes;
-use geppetto::bench::{SampleBudget, Samples, TimedCall};
-use geppetto::tensor::test::Rng;
-use geppetto::tensor::{DType, MatmulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
+use geppetto::bench::{SampleBudget, Samples};
+use geppetto::tensor::test::{Rng, weight_tensor};
+use geppetto::tensor::{MatMulNtKernel, Shape, TensorView, TensorViewMut};
 
-/// One kernel x shape cell: synthetic operands built once, buffers reused
-/// across every timed call. The RNG is a construction detail -- each cell
-/// seeds its own, so a cell's data never depends on which cells ran before
-/// it.
-pub struct Sampler<'k, K: MatmulNtKernel> {
-    kernel: &'k K,
-    a: Shape,
-    out: Shape,
+/// Holds one kernel x shape workload: seeded synthetic operands built once, buffers reused across timed calls.
+pub struct MatMulNtWorkload<K: MatMulNtKernel> {
+    input_shape: Shape,
+    output_shape: Shape,
     input: Vec<f32>,
-    packed: K::Weights,
-    out_buf: Vec<f32>,
+    packed_weight: K::Weights,
+    output: Vec<f32>,
     scratch: Vec<f32>,
 }
 
-impl<'k, K: MatmulNtKernel> Sampler<'k, K> {
-    /// `a` and `b` are the logical `[m, k] @ [k, n]` operands; the weight
-    /// tensor is built `[n, k]`, transposed at rest per the nt convention.
-    pub fn new(kernel: &'k K, a: Shape, b: Shape) -> Sampler<'k, K> {
-        assert_eq!(a.cols(), b.rows(), "contracted dim mismatch: {a} vs {b}",);
-        let (m, k, n) = (a.rows(), a.cols(), b.cols());
+impl<K: MatMulNtKernel> MatMulNtWorkload<K> {
+    /// Builds `[m, k]` activations and an `[n, k]` weight, transposed at rest per the nt convention.
+    pub fn new(m: usize, k: usize, n: usize) -> MatMulNtWorkload<K> {
         let mut rng = Rng::new(0xBE7C4);
-        let input = rng.vec(m * k, 1.0);
-        let weight = rng.vec(n * k, 1.0);
-        let packed = kernel.pack(weight_tensor(&weight, n, k));
-        let scratch = vec![0.0f32; kernel.scratch_len(m, k, n)];
-        let out_buf = vec![0.0f32; m * n];
-        Sampler {
-            kernel,
-            a,
-            out: Shape::new(m, n),
+        let input = rng.uniform_vec(m * k, 1.0);
+        let weight = rng.uniform_vec(n * k, 1.0);
+        let raw_weight = weight_tensor(&weight, n, k);
+        let packed_weight = K::pack(raw_weight);
+        let scratch_len = K::scratch_len(m, k, n);
+        let scratch = vec![0.0f32; scratch_len];
+        let output = vec![0.0f32; m * n];
+        let input_shape = Shape::new(m, k);
+        let output_shape = Shape::new(m, n);
+        MatMulNtWorkload {
+            input_shape,
+            output_shape,
             input,
-            packed,
-            out_buf,
+            packed_weight,
+            output,
             scratch,
         }
     }
 
-    /// One matmul call, black-boxed: the unit both warmup and sampling
-    /// measure. View mounting rides inside the measured region; it is two
-    /// stack constructions, noise against a microseconds-scale kernel.
-    fn call(&mut self) {
-        let a = TensorView::contiguous(black_box(&self.input), self.a);
-        let out = TensorViewMut::contiguous(&mut self.out_buf, self.out);
-        self.kernel
-            .matmul_nt(a, &self.packed, out, &mut self.scratch);
-        black_box(&self.out_buf);
-    }
-
-    /// The budget's calibration call doubles as the warmup, then the
-    /// sampling loop. Consumes the workload: its buffers are cold after
-    /// this.
+    /// Samples the matmul under `budget`, consuming the workload.
     pub fn compute_samples(mut self, budget: SampleBudget) -> Samples {
-        let mut timed = TimedCall::new(|| self.call());
-        let iters = timed.num_iterations(budget);
-        let times = (0..iters).map(|_| timed.measure().as_secs_f64()).collect();
-        Samples::new(times)
+        budget.sample(|| self.run_matmul())
     }
-}
 
-/// An `[n, k]` weight from raw values, the way the model hands one to
-/// [`MatmulNtKernel::pack`].
-fn weight_tensor(values: &[f32], n: usize, k: usize) -> WeightTensor {
-    let raw: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let bytes = Bytes::from(raw);
-    WeightTensor::from_gguf_bytes(DType::F32, Shape::new(n, k), bytes).unwrap()
+    /// Runs one black-boxed matmul call, view mounting included.
+    fn run_matmul(&mut self) {
+        let input = black_box(&self.input);
+        let input_view = TensorView::contiguous(input, self.input_shape);
+        let output_view = TensorViewMut::contiguous(&mut self.output, self.output_shape);
+        K::matmul_nt(
+            input_view,
+            &self.packed_weight,
+            output_view,
+            &mut self.scratch,
+        );
+        black_box(&self.output);
+    }
 }

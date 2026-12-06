@@ -2,9 +2,7 @@ use std::collections::HashMap;
 
 use crate::tokenizer::{TokenId, TokenizerError};
 
-/// The bidirectional token string <-> id mapping of a vocab: an id is the
-/// token's position in the vocab list, string lookup is O(1). Construction
-/// rejects duplicate tokens, so the two directions always agree.
+/// Map token text to its id and back, rejecting duplicates so both directions agree.
 pub struct TextTokenIdBmap {
     text_tokens: Vec<String>,
     token_ids: HashMap<String, TokenId>,
@@ -12,33 +10,33 @@ pub struct TextTokenIdBmap {
 
 impl TextTokenIdBmap {
     pub fn new(tokens: Vec<String>) -> Result<TextTokenIdBmap, TokenizerError> {
-        let mut ids = HashMap::with_capacity(tokens.len());
+        let mut token_ids = HashMap::with_capacity(tokens.len());
         for (id, token) in tokens.iter().enumerate() {
-            if ids.insert(token.clone(), id as TokenId).is_some() {
-                return Err(TokenizerError::DuplicateToken(token.clone()));
+            let owned_token = token.clone();
+            let previous_id = token_ids.insert(owned_token, id as TokenId);
+            let is_duplicate = previous_id.is_some();
+            if is_duplicate {
+                let duplicate = token.clone();
+                return Err(TokenizerError::DuplicateToken(duplicate));
             }
         }
         Ok(TextTokenIdBmap {
             text_tokens: tokens,
-            token_ids: ids,
+            token_ids,
         })
     }
 
-    /// The token string of `id`.
+    /// Get the token text of `id`.
     pub fn token(&self, id: TokenId) -> Option<&str> {
         self.text_tokens.get(id as usize).map(String::as_str)
     }
 
-    /// The id of a token string.
+    /// Get the id of the token `text`.
     pub fn id(&self, text: &str) -> Option<TokenId> {
         self.token_ids.get(text).copied()
     }
 
     pub fn len(&self) -> usize {
         self.text_tokens.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.text_tokens.is_empty()
     }
 }

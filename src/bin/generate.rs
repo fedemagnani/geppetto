@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -7,8 +8,8 @@ use clap::Parser;
 use geppetto::generate::{GenerationConfig, Generator, StopReason, Utf8Stream};
 use geppetto::gguf::GgufFile;
 use geppetto::gpt2::Gpt2Model;
-use geppetto::sampling::{Sampler, SamplerConfig};
-use geppetto::tokenizer::Tokenizer;
+use geppetto::sampling::{Greedy, Sampler, SamplingError, Stochastic};
+use geppetto::tokenizer::{TokenId, Tokenizer};
 
 /// Generate text with a GPT-2 GGUF model.
 #[derive(Parser)]
@@ -38,27 +39,13 @@ struct Cli {
     ignore_eos: bool,
 }
 
-impl Cli {
-    fn sampler(&self) -> Result<Sampler, Box<dyn std::error::Error>> {
-        let config = SamplerConfig {
-            temperature: self.temp,
-            top_k: self.top_k,
-            top_p: self.top_p,
-            min_keep: 1,
-            seed: self.seed,
-        };
-        let out = Sampler::new(config)?;
-        Ok(out)
-    }
-}
-
 #[hotpath::main]
 fn main() -> ExitCode {
     let args = Cli::parse();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("generate: {}: {err}", args.model.display());
+        Err(error) => {
+            eprintln!("generate: {}: {error}", args.model.display());
             ExitCode::FAILURE
         }
     }
@@ -70,70 +57,95 @@ fn run(args: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let tokenizer = Tokenizer::from_gguf(&file)?;
     let eos = tokenizer.vocab().eos();
 
-    // GPT-2 has no dedicated BOS: unconditional generation is seeded with the
-    // end-of-text token, the same way the prompt-less C++ path does it
     let mut prompt_tokens = tokenizer.encode(&args.prompt)?;
-    if prompt_tokens.is_empty() {
+    let is_prompt_empty = prompt_tokens.is_empty();
+    if is_prompt_empty {
         prompt_tokens.push(eos);
     }
 
-    let sampler = args.sampler()?;
-
-    let config = GenerationConfig {
-        max_new_tokens: args.max_tokens,
-        eos: (!args.ignore_eos).then_some(eos),
-    };
-    let mut generator = Generator::new(&model, sampler, config, &prompt_tokens)?;
-
-    let hp = model.hparams();
+    let hparams = model.hparams();
+    let n_vocab = tokenizer.vocab().n_tokens();
     eprintln!(
-        "model: {} layers, n_embd {}, n_ctx {}, vocab {}",
-        hp.n_layer,
-        hp.n_embd,
-        hp.n_ctx,
-        model.weights().vocabulary_size()
+        "model: {} layers, n_embd {}, n_ctx {}, vocab {n_vocab}",
+        hparams.n_layer, hparams.n_embd, hparams.n_ctx,
     );
-    eprintln!("prompt: {} tokens\n", prompt_tokens.len());
-
+    let n_prompt = prompt_tokens.len();
+    eprintln!("prompt: {n_prompt} tokens\n");
     let mut stdout = std::io::stdout();
     write!(stdout, "{}", args.prompt)?;
     stdout.flush()?;
 
+    let token_limit = GenerationConfig::new(args.max_tokens);
+    let is_eos_honored = !args.ignore_eos;
+    let config = if is_eos_honored {
+        token_limit.with_eos(eos)
+    } else {
+        token_limit
+    };
+    let is_greedy = args.temp <= 0.0;
+    if is_greedy {
+        return stream_generation(&model, &tokenizer, &prompt_tokens, config, Greedy);
+    }
+    let sampler = args.stochastic_sampler()?;
+    stream_generation(&model, &tokenizer, &prompt_tokens, config, sampler)
+}
+
+/// Streams generated text to stdout as it is sampled, then reports throughput on stderr.
+fn stream_generation<S: Sampler>(
+    model: &Gpt2Model,
+    tokenizer: &Tokenizer,
+    prompt_tokens: &[TokenId],
+    config: GenerationConfig,
+    sampler: S,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut generator = Generator::new(model, sampler, config, prompt_tokens)?;
+    let mut stdout = std::io::stdout();
     let mut stream = Utf8Stream::new();
-    let mut text = String::new();
-    let mut bytes = Vec::new();
-    let mut n_generated = 0usize;
+    let mut complete_text = String::new();
+    let mut token_bytes = Vec::new();
     let started = Instant::now();
 
     while let Some(token) = generator.next_token()? {
-        // decode into reused buffers, then emit only the complete characters:
-        // a multi-byte character split across tokens must not print as garbage
-        bytes.clear();
-        tokenizer.decode_into(&[token], &mut bytes)?;
-        text.clear();
-        stream.push(&bytes, &mut text);
+        token_bytes.clear();
+        tokenizer.decode_into(&[token], &mut token_bytes)?;
+        complete_text.clear();
+        stream.push(&token_bytes, &mut complete_text);
 
-        write!(stdout, "{text}")?;
+        write!(stdout, "{complete_text}")?;
         stdout.flush()?;
-        n_generated += 1;
     }
-    text.clear();
-    stream.finish(&mut text);
-    write!(stdout, "{text}")?;
+    complete_text.clear();
+    stream.finish(&mut complete_text);
+    write!(stdout, "{complete_text}")?;
     writeln!(stdout)?;
     stdout.flush()?;
 
-    let elapsed = started.elapsed();
-    let reason = match generator.stop_reason() {
+    let elapsed_secs = started.elapsed().as_secs_f64();
+    let stop_reason_label = match generator.stop_reason() {
         Some(StopReason::Eos) => "end of text",
         Some(StopReason::MaxTokens) => "token limit",
         Some(StopReason::ContextFull) => "context full",
         None => "unfinished",
     };
-    let per_second = n_generated as f64 / elapsed.as_secs_f64().max(f64::EPSILON);
+    let n_generated = generator.n_generated();
+    let per_second = n_generated as f64 / elapsed_secs.max(f64::EPSILON);
     eprintln!(
-        "\n{n_generated} tokens in {:.2}s ({per_second:.1} tok/s), stopped: {reason}",
-        elapsed.as_secs_f64()
+        "\n{n_generated} tokens in {elapsed_secs:.2}s ({per_second:.1} tok/s), stopped: {stop_reason_label}"
     );
     Ok(())
+}
+
+impl Cli {
+    /// Builds the stochastic sampler; `--top-k 0` and `--top-p 1` disable their truncation.
+    fn stochastic_sampler(&self) -> Result<Stochastic, SamplingError> {
+        let mut sampler = Stochastic::new(self.temp, self.seed)?;
+        if let Some(top_k) = NonZeroUsize::new(self.top_k) {
+            sampler = sampler.with_top_k(top_k);
+        }
+        let is_top_p_requested = self.top_p != 1.0;
+        if is_top_p_requested {
+            sampler = sampler.with_top_p(self.top_p)?;
+        }
+        Ok(sampler)
+    }
 }

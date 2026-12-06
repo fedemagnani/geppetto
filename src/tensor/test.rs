@@ -1,15 +1,27 @@
-//! Deterministic helpers shared by the op unit tests. The RNG is a tiny
-//! xorshift, not the `rand` crate: the plan introduces `rand` in epoch 5 for
-//! sampling, and tests want reproducibility without a runtime dependency.
+//! Provides deterministic test helpers shared by op unit tests and benches.
 
-use crate::tensor::{Shape, TensorView, TensorViewMut, matmul_nt};
+use bytes::Bytes;
 
-/// xorshift64* -- adequate for filling test buffers, not for sampling.
+use crate::tensor::{DType, Shape, WeightTensor};
+
+/// Generates deterministic xorshift64* test values, not fit for sampling.
 pub struct Rng(u64);
 
 impl Rng {
     pub fn new(seed: u64) -> Rng {
         Rng(seed | 1)
+    }
+
+    /// Returns a vec of `len` values uniform in `[-range, range)`.
+    pub fn uniform_vec(&mut self, len: usize, range: f32) -> Vec<f32> {
+        (0..len).map(|_index| self.next_f32(range)).collect()
+    }
+
+    /// Returns the next f32 uniform in `[-range, range)`: `(top_24_bits / 2^24 * 2 - 1) * range`.
+    pub fn next_f32(&mut self, range: f32) -> f32 {
+        let top_24_bits = self.next_u64() >> 40;
+        let unit = top_24_bits as f32 / (1u64 << 24) as f32;
+        (unit * 2.0 - 1.0) * range
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -20,23 +32,10 @@ impl Rng {
         self.0 = x;
         x.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
-
-    /// A value in `[-range, range)`.
-    pub fn next_f32(&mut self, range: f32) -> f32 {
-        let unit = (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32;
-        (unit * 2.0 - 1.0) * range
-    }
-
-    /// A buffer of `len` values in `[-range, range)`.
-    pub fn vec(&mut self, len: usize, range: f32) -> Vec<f32> {
-        (0..len).map(|_| self.next_f32(range)).collect()
-    }
 }
 
-/// Matmul written straight from the definition with explicit flat indexing --
-/// an independent reference for the convention `out[i, j] = dot(a row i,
-/// b row j)` over `a` `[m, k]` and `b` `[n, k]`, both row-major.
-pub fn naive_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+/// Computes `a [m, k] @ b^T [n, k]` naively with flat indexing, as an independent reference.
+pub fn reference_matmul_nt(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
     assert_eq!(a.len(), m * k);
     assert_eq!(b.len(), n * k);
     let mut out = vec![0.0f32; m * n];
@@ -52,25 +51,22 @@ pub fn naive_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f
     out
 }
 
-/// `a [m, k] @ b^T [n, k]` through the [`matmul_nt`] driver, into a fresh
-/// buffer.
-pub fn matmul_vec(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; m * n];
-    matmul_nt(
-        TensorView::contiguous(a, Shape::new(m, k)),
-        TensorView::contiguous(b, Shape::new(n, k)),
-        TensorViewMut::contiguous(&mut out, Shape::new(m, n)),
-    );
-    out
-}
-
-/// Asserts two buffers have the same length and elementwise-close data.
-pub fn assert_close(a: &[f32], b: &[f32], tol: f32) {
-    assert_eq!(a.len(), b.len(), "length mismatch");
+/// Asserts two buffers have the same length and elementwise-close data, reporting `invariant` on failure.
+pub fn assert_close(a: &[f32], b: &[f32], tol: f32, invariant: impl std::fmt::Display) {
+    assert_eq!(a.len(), b.len(), "length mismatch: {invariant}");
     for (i, (&x, &y)) in a.iter().zip(b).enumerate() {
         assert!(
             (x - y).abs() <= tol,
-            "element {i}: {x} vs {y} exceeds tol {tol}"
+            "element {i}: {x} vs {y} exceeds tol {tol}: {invariant}"
         );
     }
+}
+
+/// Binds raw values as an `[n, k]` weight tensor, the way the model hands one to `MatMulNtKernel::pack`.
+pub fn weight_tensor(values: &[f32], n: usize, k: usize) -> WeightTensor {
+    let raw: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let bytes = Bytes::from(raw);
+    let shape = Shape::new(n, k);
+    WeightTensor::from_gguf_bytes(DType::F32, shape, bytes)
+        .expect("byte count matches [n, k] by construction")
 }

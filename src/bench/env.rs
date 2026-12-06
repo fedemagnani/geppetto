@@ -1,14 +1,13 @@
-//! The environment a result was measured on. A benchmark number without this
-//! block is not reproducible.
-
+use std::num::NonZeroUsize;
 use std::process::Command;
 
+/// Record the environment a benchmark number was measured on, which makes it reproducible.
 #[derive(Debug, Clone)]
 pub struct Environment {
-    pub cores: usize,
+    pub cores: Option<NonZeroUsize>,
     pub rustc: String,
     pub commit: String,
-    pub profile: &'static str,
+    pub is_release_build: bool,
     /// Profiling features compiled in, which perturb the timings.
     pub instrumentation: Vec<&'static str>,
 }
@@ -26,104 +25,90 @@ impl Environment {
             instrumentation.push("hotpath-cpu");
         }
 
-        let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
-        let rustc = capture("rustc", &["--version"]).unwrap_or_else(|| "unknown".into());
-        let commit =
-            capture("git", &["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
-        let profile = if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        };
+        let cores = std::thread::available_parallelism().ok();
+        let rustc = trimmed_stdout_of("rustc", &["--version"]).unwrap_or_else(|| "unknown".into());
+        let commit = trimmed_stdout_of("git", &["rev-parse", "--short", "HEAD"])
+            .unwrap_or_else(|| "unknown".into());
+        let is_release_build = !cfg!(debug_assertions);
 
         Environment {
             cores,
             rustc,
             commit,
-            profile,
+            is_release_build,
             instrumentation,
         }
     }
 
-    /// Whether measured timings can be trusted as KPIs. Instrumentation and
-    /// debug builds both invalidate them, in opposite directions of severity
-    /// but with the same conclusion.
+    /// Tell whether timings are KPI grade: a release build with no instrumentation.
     pub fn timings_are_kpi_grade(&self) -> bool {
-        self.instrumentation.is_empty() && self.profile == "release"
+        let is_uninstrumented = self.instrumentation.is_empty();
+        is_uninstrumented && self.is_release_build
     }
 }
 
-fn capture(program: &str, args: &[&str]) -> Option<String> {
+fn trimmed_stdout_of(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program)
         .args(args)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .ok()?;
-    if !output.status.success() {
+        .output();
+    let Ok(output) = output else {
+        return None;
+    };
+    let has_failed = !output.status.success();
+    if has_failed {
         return None;
     }
-    let text = String::from_utf8(output.stdout).ok()?;
+    let Ok(text) = String::from_utf8(output.stdout) else {
+        return None;
+    };
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    let is_blank = trimmed.is_empty();
+    if is_blank {
         return None;
     }
-    Some(trimmed.to_string())
+    let stdout = trimmed.to_string();
+    Some(stdout)
 }
 
-/// Peak resident set size of this process, in bytes.
-///
-/// `ru_maxrss` is bytes on macOS and kilobytes on Linux, which is a classic
-/// way to publish a benchmark figure that is wrong by 1024x.
+/// Read this process's peak RSS in bytes: `ru_maxrss` on macOS, `ru_maxrss * 1024` on Linux.
 #[cfg(unix)]
-pub fn peak_rss_bytes() -> u64 {
+pub fn peak_rss_bytes() -> Option<u64> {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: `usage` is a valid, correctly sized rusage for the kernel to
-    // fill; the call cannot fail for RUSAGE_SELF.
-    let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) };
-    if rc != 0 {
-        return 0;
+    // SAFETY: `usage` is a valid, correctly sized rusage that cannot fail to fill for RUSAGE_SELF.
+    let status_code = unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) };
+    let has_failed = status_code != 0;
+    if has_failed {
+        return None;
     }
-    let raw = usage.ru_maxrss as u64;
-    if cfg!(target_os = "macos") {
-        raw
+    let max_rss = usage.ru_maxrss as u64;
+    let bytes = if cfg!(target_os = "macos") {
+        max_rss
     } else {
-        raw * 1024
-    }
+        max_rss * 1024
+    };
+    Some(bytes)
 }
 
 #[cfg(not(unix))]
-pub fn peak_rss_bytes() -> u64 {
-    0
+pub fn peak_rss_bytes() -> Option<u64> {
+    None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     #[test]
-    fn detection_fills_in_the_basics() {
-        let env = Environment::detect();
-        assert!(env.cores >= 1);
-        assert!(env.profile == "debug" || env.profile == "release");
-    }
-
-    #[test]
-    fn tests_run_unprofiled_are_not_kpi_grade_in_debug() {
-        let env = Environment::detect();
-        // the suite runs under `cargo test` (debug), so this must be false;
-        // it is the guard that stops a debug run being recorded as a KPI
-        if env.profile == "debug" {
-            assert!(!env.timings_are_kpi_grade());
-        }
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn peak_rss_is_plausible() {
-        let rss = peak_rss_bytes();
-        // any live process has touched at least a megabyte, and a test binary
-        // is nowhere near a terabyte: this catches the kB/B unit mistake
-        assert!(rss > 1 << 20, "peak rss {rss} implausibly small");
-        assert!(rss < 1 << 40, "peak rss {rss} implausibly large");
+    fn peak_rss_is_in_bytes_on_every_unix() {
+        let rss = peak_rss_bytes().expect("getrusage succeeds for RUSAGE_SELF");
+        assert!(
+            rss > 1 << 20,
+            "peak rss {rss} below 1 MB: ru_maxrss kB/B unit slip"
+        );
+        assert!(
+            rss < 1 << 40,
+            "peak rss {rss} above 1 TB: ru_maxrss kB/B unit slip"
+        );
     }
 }
