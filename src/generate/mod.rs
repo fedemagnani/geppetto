@@ -6,6 +6,8 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
+use std::iter::FusedIterator;
+
 pub use error::GenerateError;
 pub use stream::Utf8Stream;
 
@@ -56,36 +58,6 @@ impl<'a, S: Sampler, K: MatMulNtKernel> Generator<'a, S, K> {
         })
     }
 
-    /// Generates to completion, collecting every emitted token.
-    pub fn generate_all(&mut self) -> Result<Vec<TokenId>, GenerateError> {
-        let mut tokens = Vec::new();
-        while let Some(token) = self.next_token()? {
-            tokens.push(token);
-        }
-        Ok(tokens)
-    }
-
-    /// Samples the next token, or returns `None` once generation has stopped (see [`Self::stop_reason`]).
-    pub fn next_token(&mut self) -> Result<Option<TokenId>, GenerateError> {
-        let is_stopped = self.stop_reason().is_some();
-        if is_stopped {
-            return Ok(None);
-        }
-
-        let logits = self.model.forward(&mut self.state, &self.input)?;
-        let token = self.sampler.sample(logits)?;
-
-        self.n_generated += 1;
-        self.input.clear();
-        self.input.push(token);
-
-        let is_eos = self.config.eos == Some(token);
-        if is_eos {
-            return Ok(None);
-        }
-        Ok(Some(token))
-    }
-
     /// Derives why generation stopped from the counters, or `None` while it can continue.
     pub fn stop_reason(&self) -> Option<StopReason> {
         let has_generated = self.n_generated > 0;
@@ -107,6 +79,16 @@ impl<'a, S: Sampler, K: MatMulNtKernel> Generator<'a, S, K> {
         None
     }
 
+    /// Forwards the pending input and samples from its last position, committing the token as the next input.
+    fn sample_next_token(&mut self) -> Result<TokenId, GenerateError> {
+        let logits = self.model.forward(&mut self.state, &self.input)?;
+        let token = self.sampler.sample(logits)?;
+        self.n_generated += 1;
+        self.input.clear();
+        self.input.push(token);
+        Ok(token)
+    }
+
     /// Returns the number of generated tokens, a consumed end-of-sequence token included.
     pub const fn n_generated(&self) -> usize {
         self.n_generated
@@ -116,6 +98,29 @@ impl<'a, S: Sampler, K: MatMulNtKernel> Generator<'a, S, K> {
         &self.state
     }
 }
+
+/// Yields sampled tokens until [`Generator::stop_reason`] is set; stop at the first `Err`, as the state is left mid-step.
+impl<S: Sampler, K: MatMulNtKernel> Iterator for Generator<'_, S, K> {
+    type Item = Result<TokenId, GenerateError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let is_stopped = self.stop_reason().is_some();
+        if is_stopped {
+            return None;
+        }
+        let token = match self.sample_next_token() {
+            Ok(token) => token,
+            Err(error) => return Some(Err(error)),
+        };
+        let is_eos = self.config.eos == Some(token);
+        if is_eos {
+            return None;
+        }
+        Some(Ok(token))
+    }
+}
+
+impl<S: Sampler, K: MatMulNtKernel> FusedIterator for Generator<'_, S, K> {}
 
 /// Configures when generation stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

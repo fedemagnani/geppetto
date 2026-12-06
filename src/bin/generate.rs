@@ -105,7 +105,8 @@ fn stream_generation<S: Sampler>(
     let mut token_bytes = Vec::new();
     let started = Instant::now();
 
-    while let Some(token) = generator.next_token()? {
+    for token in generator.by_ref() {
+        let token = token?;
         token_bytes.clear();
         tokenizer.decode_into(&[token], &mut token_bytes)?;
         complete_text.clear();
