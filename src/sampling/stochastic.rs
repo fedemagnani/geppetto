@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use crate::sampling::{Candidates, Rng, Sampler, SamplingError, TopP};
 use crate::tokenizer::TokenId;
 
-/// Draws a token after temperature, top-k and top-p, reusing its buffers across calls.
+/// Draw a stochastic token after temperature, top-k and top-p, reusing its buffers across calls.
 #[derive(Debug)]
 pub struct Stochastic {
     temperature: f32,
@@ -21,13 +21,16 @@ impl Stochastic {
         let top_k = NonZeroUsize::new(config.top_k);
         let is_top_p_enabled = config.top_p < 1.0;
         let top_p = is_top_p_enabled.then(|| TopP::new(config.top_p, config.min_keep));
+        let rng = Rng::new(config.seed);
+        let candidates = Candidates::new();
+        let probs = Vec::new();
         Ok(Stochastic {
             temperature: config.temperature,
             top_k,
             top_p,
-            rng: Rng::new(config.seed),
-            candidates: Candidates::new(),
-            probs: Vec::new(),
+            rng,
+            candidates,
+            probs,
         })
     }
 }
@@ -47,13 +50,14 @@ impl Sampler for Stochastic {
         candidates.softmax(&mut self.probs);
 
         let r = self.rng.next_f64();
-        candidates
-            .draw(&self.probs, r)
-            .ok_or(SamplingError::EmptyLogits)
+        let Some(drawn) = candidates.draw(&self.probs, r) else {
+            return Err(SamplingError::EmptyLogits);
+        };
+        Ok(drawn)
     }
 }
 
-/// The knobs of a [`Stochastic`] sampler.
+/// Configure the knobs of a [`Stochastic`] sampler.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StochasticConfig {
     /// Logit scaling; must be positive.
@@ -70,12 +74,12 @@ pub struct StochasticConfig {
 
 impl StochasticConfig {
     fn validate(&self) -> Result<(), SamplingError> {
-        let is_temperature_positive = self.temperature > 0.0;
-        if !is_temperature_positive {
+        let is_invalid_temperature = self.temperature.is_nan() || self.temperature <= 0.0;
+        if is_invalid_temperature {
             return Err(SamplingError::InvalidTemperature(self.temperature));
         }
-        let is_top_p_in_unit_range = (0.0..=1.0).contains(&self.top_p);
-        if !is_top_p_in_unit_range {
+        let is_top_p_outside_unit_range = !(0.0..=1.0).contains(&self.top_p);
+        if is_top_p_outside_unit_range {
             return Err(SamplingError::InvalidTopP(self.top_p));
         }
         Ok(())

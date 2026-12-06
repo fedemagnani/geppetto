@@ -1,7 +1,5 @@
-//! Matrix multiplication: the causal `a @ b` driver, and the `a @ b^T` weight path -- [`MatmulNtKernel`] seam plus
-//! its research kernels -- in `matmul_nt`.
+//! Provides matrix multiplication: the causal `a @ b` and the [`MatMulNtKernel`](matmul_nt::MatMulNtKernel) `a @ b^T` family.
 
-// the module shares its function's name, so it must be as visible as the re-export
 pub mod matmul_nn_causal;
 pub mod matmul_nt;
 

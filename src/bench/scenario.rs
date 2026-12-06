@@ -1,26 +1,18 @@
 use std::fmt;
 
-/// One measurable workload. Sample counts differ per scenario because a
-/// sample here costs seconds, not microseconds: a uniform count would either
-/// make the cheap scenarios imprecise or the expensive ones unbearable.
+/// Describe one measurable benchmark scenario.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scenario {
-    /// Steady-state decoding: prefill `prompt` tokens untimed, then time
-    /// `new_tokens` single-token steps. `prompt` sets the cache depth the
-    /// decode runs at, which is what makes attention cost visible.
+    /// Decode `new_tokens` timed single-token steps at the cache depth of an untimed `prompt` prefill.
     Decode { prompt: usize, new_tokens: usize },
-    /// One batched forward pass over `prompt` tokens, timed end to end. Also
-    /// the time-to-first-token measurement.
+    /// Prefill `prompt` tokens in one timed forward pass, i.e. the time to first token.
     Prefill { prompt: usize },
-    /// Opening the GGUF and building the model.
+    /// Load the GGUF and build the model.
     Load,
 }
 
 impl Scenario {
-    /// The default set. The headline decode KPI runs first so a broken run
-    /// fails fast, and `Load` runs *last* on purpose: it builds a second model
-    /// while the harness still holds the first, and peak RSS is monotonic, so
-    /// measuring it earlier would inflate every scenario after it.
+    /// List the defaults, headline decode first and `Load` last so its second model never inflates later peak RSS.
     pub fn defaults() -> Vec<Scenario> {
         vec![
             Scenario::Decode {
@@ -37,8 +29,7 @@ impl Scenario {
         ]
     }
 
-    /// Samples taken when the caller does not override the count. Scaled by
-    /// how long one sample takes, so the whole default run stays in minutes.
+    /// Pick the default samples count, scaled down for slow scenarios.
     pub const fn default_samples(self) -> usize {
         match self {
             Scenario::Load => 3,
@@ -73,8 +64,7 @@ impl Scenario {
         }
     }
 
-    /// Cache depth the timed work starts from, which the report prints so a
-    /// decode figure is never read without its context length.
+    /// Report the cache depth the timed work starts from.
     pub const fn cache_depth(self) -> usize {
         match self {
             Scenario::Load | Scenario::Prefill { .. } => 0,
@@ -82,8 +72,7 @@ impl Scenario {
         }
     }
 
-    /// Longest context the scenario touches, checked against `n_ctx` before
-    /// running so a misconfigured sweep fails immediately instead of midway.
+    /// Compute the longest context the scenario touches, checked against `n_ctx` before running.
     pub const fn max_context(self) -> usize {
         match self {
             Scenario::Load => 0,

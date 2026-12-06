@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use crate::sampling::SamplingError;
 use crate::tokenizer::TokenId;
 
-/// One token in the running candidate set: its id and its (possibly rescaled) logit.
+/// Pair a candidate token id with its (possibly rescaled) logit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Candidate {
     pub id: TokenId,
@@ -51,8 +51,11 @@ impl Candidates {
 
     /// Sorts by descending logit, breaking ties by ascending id.
     pub fn sort_desc(&mut self) {
-        self.entries
-            .sort_unstable_by(|a, b| b.logit.total_cmp(&a.logit).then(a.id.cmp(&b.id)));
+        self.entries.sort_unstable_by(|a, b| {
+            let by_logit_desc = b.logit.total_cmp(&a.logit);
+            let by_id_asc = a.id.cmp(&b.id);
+            by_logit_desc.then(by_id_asc)
+        });
     }
 
     /// Keeps the first `n` candidates.
@@ -60,17 +63,19 @@ impl Candidates {
         self.entries.truncate(n.get());
     }
 
-    /// Writes into `probs` the softmax of the logits, uniform when no logit is finite.
-    // p_i = exp(l_i - max_j l_j) / Σ_k exp(l_k - max_j l_j)
+    /// Write into `probs` the softmax `p_i = exp(l_i - max) / Σ exp(l_j - max)`, uniform when no logit is finite.
     pub fn softmax(&self, probs: &mut Vec<f32>) {
         let max_logit = self
             .entries
             .iter()
-            .fold(f32::NEG_INFINITY, |acc, e| acc.max(e.logit));
+            .fold(f32::NEG_INFINITY, |acc, entry| acc.max(entry.logit));
         probs.clear();
         let is_max_finite = max_logit.is_finite();
         if is_max_finite {
-            let unnormalized = self.entries.iter().map(|e| (e.logit - max_logit).exp());
+            let unnormalized = self
+                .entries
+                .iter()
+                .map(|entry| (entry.logit - max_logit).exp());
             probs.extend(unnormalized);
         } else {
             probs.resize(self.entries.len(), 1.0);
@@ -82,22 +87,21 @@ impl Candidates {
         }
     }
 
-    /// Picks a candidate by inverse CDF over `probs` (aligned with the entries), `r` uniform in `[0, 1)`.
-    // argmin_i { Σ_{j<=i} p_j > r }, falling back to argmax_i p_i when rounding leaves the sum short of r
+    /// Draw `argmin_i { Σ_{j<=i} p_j > r }` over entry-aligned `probs`, else `argmax_i p_i` when rounding falls short.
     pub fn draw(&self, probs: &[f32], r: f64) -> Option<TokenId> {
-        let mut best_index = 0;
+        let mut argmax_index = 0;
         let mut cumulative = 0.0f64;
         for (index, &p) in probs.iter().enumerate() {
             cumulative += f64::from(p);
             if cumulative > r {
                 return Some(self.entries[index].id);
             }
-            if p > probs[best_index] {
-                best_index = index;
+            if p > probs[argmax_index] {
+                argmax_index = index;
             }
         }
-        let best = self.entries.get(best_index)?;
-        Some(best.id)
+        let argmax_candidate = self.entries.get(argmax_index)?;
+        Some(argmax_candidate.id)
     }
 
     pub fn entries(&self) -> &[Candidate] {
@@ -123,11 +127,11 @@ mod tests {
 
     #[test]
     fn draw_inverts_the_cumulative_distribution() {
-        let c = candidates(&[f32::NEG_INFINITY, 0.0, f32::NEG_INFINITY, 0.0]);
+        let live_at_1_and_3 = candidates(&[f32::NEG_INFINITY, 0.0, f32::NEG_INFINITY, 0.0]);
         let mut probs = Vec::new();
-        c.softmax(&mut probs);
+        live_at_1_and_3.softmax(&mut probs);
         for (r, expected) in [(0.0, 1), (0.49, 1), (0.5, 3), (0.999, 3)] {
-            let drawn = c.draw(&probs, r);
+            let drawn = live_at_1_and_3.draw(&probs, r);
             assert_eq!(
                 drawn,
                 Some(expected),
@@ -138,9 +142,9 @@ mod tests {
 
     #[test]
     fn sort_is_descending_with_ties_by_id() {
-        let mut c = candidates(&[1.0, 3.0, 3.0, 2.0]);
-        c.sort_desc();
-        let sorted_ids: Vec<TokenId> = c.entries().iter().map(|e| e.id).collect();
+        let mut tied = candidates(&[1.0, 3.0, 3.0, 2.0]);
+        tied.sort_desc();
+        let sorted_ids: Vec<TokenId> = tied.entries().iter().map(|entry| entry.id).collect();
         assert_eq!(
             sorted_ids,
             vec![1, 2, 3, 0],
@@ -153,18 +157,16 @@ mod tests {
         let mut probs = Vec::new();
         let mut shifted_probs = Vec::new();
         candidates(&[1.0, 2.0, 3.0]).softmax(&mut probs);
-        // exp(1000) overflows f32: only the max-subtraction keeps this finite
         candidates(&[1001.0, 1002.0, 1003.0]).softmax(&mut shifted_probs);
 
         let sum: f32 = probs.iter().sum();
-        assert!(
-            (sum - 1.0).abs() < 1e-6,
-            "probabilities must sum to 1, got {sum}"
-        );
+        let is_normalized = (sum - 1.0).abs() < 1e-6;
+        assert!(is_normalized, "probabilities must sum to 1, got {sum}");
         for (p, shifted_p) in probs.iter().zip(&shifted_probs) {
+            let is_shift_invariant = (p - shifted_p).abs() < 1e-6;
             assert!(
-                (p - shifted_p).abs() < 1e-6,
-                "softmax must ignore a common logit shift: {p} vs {shifted_p}"
+                is_shift_invariant,
+                "softmax must ignore a common logit shift, even where exp(1000) overflows f32: {p} vs {shifted_p}"
             );
         }
     }
@@ -181,8 +183,8 @@ mod tests {
     }
 
     fn candidates(logits: &[f32]) -> Candidates {
-        let mut c = Candidates::new();
-        c.reset_from_logits(logits).expect("valid logits");
-        c
+        let mut filled = Candidates::new();
+        filled.reset_from_logits(logits).expect("valid logits");
+        filled
     }
 }

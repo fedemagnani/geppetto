@@ -1,15 +1,13 @@
 use std::collections::HashMap;
 
-/// Insertion-ordered collection indexed by string key: preserves file order
-/// for display, offers O(1) lookup, and rejects duplicate keys on insert.
+/// Stores keyed values as an insertion-ordered table with O(1) lookup, rejecting duplicate keys.
 #[derive(Debug)]
 pub struct Table<V> {
     entries: Vec<(String, V)>,
     index: HashMap<String, usize>,
 }
 
-/// Rejected insert: the key is already present. Carries the key so callers
-/// can build their own error.
+/// Rejects an insert whose key is already present, carrying the duplicate key.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DuplicateKey(pub String);
 
@@ -23,34 +21,40 @@ impl<V> Default for Table<V> {
 }
 
 impl<V> Table<V> {
-    pub fn with_capacity(n: usize) -> Table<V> {
+    pub fn with_capacity(capacity: usize) -> Table<V> {
         Table {
-            entries: Vec::with_capacity(n),
-            index: HashMap::with_capacity(n),
+            entries: Vec::with_capacity(capacity),
+            index: HashMap::with_capacity(capacity),
         }
     }
 
     pub fn insert(&mut self, key: String, value: V) -> Result<(), DuplicateKey> {
-        if self.index.contains_key(&key) {
+        let is_duplicate_key = self.index.contains_key(&key);
+        if is_duplicate_key {
             return Err(DuplicateKey(key));
         }
-        self.index.insert(key.clone(), self.entries.len());
+        let entry_index = self.entries.len();
+        self.index.insert(key.clone(), entry_index);
         self.entries.push((key, value));
         Ok(())
     }
 
     pub fn get(&self, key: &str) -> Option<&V> {
-        self.index.get(key).map(|&i| &self.entries[i].1)
+        self.index
+            .get(key)
+            .map(|&entry_index| &self.entries[entry_index].1)
     }
 
-    /// Entries in insertion order.
+    /// Iterates entries in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &V)> {
-        self.entries.iter().map(|(k, v)| (k.as_str(), v))
+        self.entries
+            .iter()
+            .map(|(key, value)| (key.as_str(), value))
     }
 
-    /// Values in insertion order.
+    /// Iterates values in insertion order.
     pub fn values(&self) -> impl Iterator<Item = &V> {
-        self.entries.iter().map(|(_, v)| v)
+        self.entries.iter().map(|(_key, value)| value)
     }
 
     pub fn len(&self) -> usize {

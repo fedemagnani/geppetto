@@ -1,14 +1,12 @@
 use crate::gguf::GgufError;
 use crate::tensor::{DType, Shape};
 
-/// Mirrors `GGML_MAX_DIMS`.
+/// Caps tensor dims, mirroring `GGML_MAX_DIMS`.
 pub(crate) const MAX_DIMS: usize = 4;
-/// Mirrors `GGML_MAX_NAME`; names must be strictly shorter.
+/// Caps tensor name length (exclusive), mirroring `GGML_MAX_NAME`.
 pub(crate) const MAX_NAME_LEN: usize = 64;
 
-/// One entry of the tensor table. Fields are validated by the reader; the
-/// type id is kept raw so files containing not-yet-supported (e.g. quantized)
-/// types still parse.
+/// Describes one tensor-table entry, keeping the raw type id so unsupported types still parse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TensorInfo {
     pub name: String,
@@ -21,26 +19,10 @@ pub struct TensorInfo {
 }
 
 impl TensorInfo {
-    /// The element type, when the ggml type id maps to a supported [`DType`].
-    pub const fn dtype(&self) -> Option<DType> {
-        match self.type_id {
-            0 => Some(DType::F32),
-            1 => Some(DType::F16),
-            _ => None,
-        }
-    }
-
-    pub fn n_elements(&self) -> u64 {
-        self.dims.iter().product()
-    }
-
-    /// Checks this tensor starts at `expected` (the layout rule the C++
-    /// reader enforces: tensors are packed sequentially in file order) and
-    /// returns where the next tensor's data must start, padded to
-    /// `alignment`. `Ok(None)` when this tensor's size is uncomputable, which
-    /// leaves the rest of the layout unknown.
+    /// Checks this tensor starts at `expected` and returns the end offset where the next one starts, `None` if unknown.
     pub fn end_offset(&self, expected: u64, alignment: u64) -> Result<Option<u64>, GgufError> {
-        if self.offset != expected {
+        let is_misplaced = self.offset != expected;
+        if is_misplaced {
             return Err(GgufError::BadTensorOffset {
                 name: self.name.clone(),
                 offset: self.offset,
@@ -50,26 +32,38 @@ impl TensorInfo {
         let Some(nbytes) = self.nbytes() else {
             return Ok(None);
         };
-        nbytes
+        // expected + ceil(nbytes / alignment) * alignment
+        let end_offset = nbytes
             .checked_next_multiple_of(alignment)
-            .and_then(|padded| expected.checked_add(padded))
-            .map(Some)
+            .and_then(|padded_nbytes| expected.checked_add(padded_nbytes))
             .ok_or_else(|| GgufError::SizeOverflow {
                 name: self.name.clone(),
-            })
+            })?;
+        Ok(Some(end_offset))
     }
 
-    /// Size of the tensor data in bytes. `None` when the type is unsupported
-    /// or the size overflows; the reader rejects the latter at parse time.
+    /// Computes the nbytes of the tensor data, `None` for an unsupported type or an overflow.
     pub fn nbytes(&self) -> Option<u64> {
         let dtype = self.dtype()?;
         let type_size = dtype.type_size() as u64;
         self.n_elements().checked_mul(type_size)
     }
 
-    /// A GGUF tensor's `[rows, cols]` in `Tensor` terms: `dims[0]` is the contiguous
-    /// row length (`cols`), the remaining dims form the row count. GPT-2 tensors are
-    /// 1D or 2D, so this is `1` or `dims[1]` rows.
+    /// Maps the raw type id to its supported [`DType`].
+    pub const fn dtype(&self) -> Option<DType> {
+        match self.type_id {
+            0 => Some(DType::F32),
+            1 => Some(DType::F16),
+            _unsupported_type_id => None,
+        }
+    }
+
+    /// Counts the tensor's elements.
+    pub fn n_elements(&self) -> u64 {
+        self.dims.iter().product()
+    }
+
+    /// Converts the GGUF dims to a `[rows, cols]` [`Shape`], with `dims[0]` as `cols`.
     pub fn dims_to_shape(&self) -> Shape {
         let cols = self.dims.first().copied().unwrap_or(1) as usize;
         let rows = self.dims.iter().skip(1).product::<u64>() as usize;

@@ -1,16 +1,11 @@
 use crate::tensor::TensorViewMut;
 
-/// sqrt(2/pi), matching ggml's constant to f32 precision.
+/// Approximates sqrt(2/pi) to f32 precision, matching ggml's constant.
 const SQRT_2_OVER_PI: f32 = 0.797_884_6;
-/// The cubic coefficient in the tanh GELU approximation, as in ggml.
+/// Weights the cubic term of the tanh GELU approximation, as in ggml.
 const GELU_COEF_A: f32 = 0.044_715;
 
-fn gelu_scalar(x: f32) -> f32 {
-    0.5 * x * (1.0 + (SQRT_2_OVER_PI * x * (1.0 + GELU_COEF_A * x * x)).tanh())
-}
-
-/// Elementwise GELU in place, using the tanh approximation ggml applies to
-/// GPT-2's FFN.
+/// Applies GELU in place with the tanh approximation ggml uses for GPT-2's FFN.
 #[hotpath::measure]
 pub fn gelu(mut x: TensorViewMut) {
     for r in 0..x.rows() {
@@ -18,6 +13,12 @@ pub fn gelu(mut x: TensorViewMut) {
             *slot = gelu_scalar(*slot);
         }
     }
+}
+
+/// Computes gelu(x) = 0.5 x (1 + tanh(sqrt(2/pi) x (1 + 0.044715 x^2))).
+fn gelu_scalar(x: f32) -> f32 {
+    let tanh_argument = SQRT_2_OVER_PI * x * (1.0 + GELU_COEF_A * x * x);
+    0.5 * x * (1.0 + tanh_argument.tanh())
 }
 
 #[cfg(test)]
@@ -30,7 +31,9 @@ mod tests {
         let inputs = [0.0, 1.0, -1.0, 2.0, 6.0, -6.0];
         let hand_computed = [0.0, 0.8412, -0.1588, 1.9546, 6.0, 0.0];
         let mut out = inputs.to_vec();
-        gelu(TensorViewMut::contiguous(&mut out, Shape::new(2, 3)));
+        let shape = Shape::new(2, 3);
+        let out_view = TensorViewMut::contiguous(&mut out, shape);
+        gelu(out_view);
         for ((x, got), expected) in inputs.iter().zip(&out).zip(hand_computed) {
             assert!(
                 (got - expected).abs() < 1e-3,

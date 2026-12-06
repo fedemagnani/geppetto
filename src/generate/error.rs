@@ -1,6 +1,7 @@
 use crate::gpt2::ModelError;
 use crate::sampling::SamplingError;
 
+/// Enumerates the failures of generating tokens.
 #[derive(Debug, thiserror::Error)]
 pub enum GenerateError {
     #[error(transparent)]

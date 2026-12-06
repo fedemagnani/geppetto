@@ -3,8 +3,7 @@ use std::collections::HashMap;
 use super::text_token_id_bmap::TextTokenIdBmap;
 use crate::tokenizer::{TokenId, TokenizerError};
 
-/// The token `left` immediately followed by the token `right`. Ordered:
-/// `(left, right)` and `(right, left)` are different pairs.
+/// Pair the token `left` with the token `right` immediately following it, order-sensitive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TokenPair {
     pub left: TokenId,
@@ -17,21 +16,12 @@ impl TokenPair {
     }
 }
 
-/// Merge rules keyed by their [`TokenPair`]. Symbols are vocab ids
-/// throughout: every single mapped character and every merge result is
-/// itself a vocab token, so no string is ever built during encoding.
+/// Map each learned [`TokenPair`] to its BPE [`Merge`] rule, all symbols being vocab ids.
 #[derive(Debug, Default)]
 pub struct BPEMergeTable(HashMap<TokenPair, Merge>);
 
 impl BPEMergeTable {
-    fn with_capacity(n: usize) -> BPEMergeTable {
-        BPEMergeTable(HashMap::with_capacity(n))
-    }
-
-    /// Compiles the learned merge list against the vocab. Each line is two
-    /// space-separated symbols ("Ġ t"); its position is the rank. Symbols
-    /// are vocab ids during BPE, so a merge's parts and their concatenation
-    /// must all be tokens themselves.
+    /// Build the merge table from `"left right"` merge lines, ranked by position and resolved to vocab ids.
     pub fn from_merges(
         merges: &[String],
         token_table: &TextTokenIdBmap,
@@ -40,7 +30,10 @@ impl BPEMergeTable {
         for (index, merge) in merges.iter().enumerate() {
             let split = merge.split_once(' ');
             let split = split.filter(|(left, right)| {
-                !left.is_empty() && !right.is_empty() && !right.contains(' ')
+                let has_left = !left.is_empty();
+                let has_right = !right.is_empty();
+                let has_single_space = !right.contains(' ');
+                has_left && has_right && has_single_space
             });
             let Some((left, right)) = split else {
                 return Err(TokenizerError::BadMerge {
@@ -49,71 +42,65 @@ impl BPEMergeTable {
                 });
             };
             let concat = [left, right].concat();
-            let resolved = (
-                token_table.id(left),
-                token_table.id(right),
-                token_table.id(&concat),
-            );
-            let (Some(left_id), Some(right_id), Some(merged_id)) = resolved else {
+            let left_id = token_table.id(left);
+            let right_id = token_table.id(right);
+            let merged_id = token_table.id(&concat);
+            let (Some(left_id), Some(right_id), Some(merged_id)) = (left_id, right_id, merged_id)
+            else {
                 return Err(TokenizerError::MergeNotInVocab {
                     index,
                     merge: merge.clone(),
                 });
             };
-            table.insert(
-                TokenPair::new(left_id, right_id),
-                Merge {
-                    rank: index as u32,
-                    merged: merged_id,
-                },
-            );
+            let pair = TokenPair::new(left_id, right_id);
+            let rule = Merge {
+                rank: index as u32,
+                merged: merged_id,
+            };
+            table.insert(pair, rule);
         }
         Ok(table)
     }
 
-    /// First occurrence wins, keeping the lowest rank for a pair.
+    fn with_capacity(n: usize) -> BPEMergeTable {
+        BPEMergeTable(HashMap::with_capacity(n))
+    }
+
+    /// Insert `merge` for `pair` only if absent, so the lowest rank wins.
     fn insert(&mut self, pair: TokenPair, merge: Merge) {
         self.0.entry(pair).or_insert(merge);
     }
 
-    /// The rule for `pair`, if it was learned.
+    /// Apply BPE in place on `symbols[tail_start..]`, fusing pair `argmin_i (rank_i, i)` until none is learned.
+    pub fn apply_bpe(&self, symbols: &mut Vec<TokenId>, tail_start: usize) {
+        while symbols.len() > tail_start + 1 {
+            let lowest_rank_merge = symbols[tail_start..]
+                .windows(2)
+                .enumerate()
+                .filter_map(|(offset, window)| {
+                    let pair = TokenPair::new(window[0], window[1]);
+                    self.get(pair).map(|merge| (merge, offset))
+                })
+                .min_by_key(|(merge, offset)| (merge.rank, *offset));
+
+            let Some((merge, offset)) = lowest_rank_merge else {
+                break;
+            };
+            symbols[tail_start + offset] = merge.merged;
+            symbols.remove(tail_start + offset + 1);
+        }
+    }
+
+    /// Get the merge rule learned for `pair`, if any.
     pub fn get(&self, pair: TokenPair) -> Option<Merge> {
         self.0.get(&pair).copied()
     }
-
-    /// Runs BPE in place over the tail of `symbols` starting at `from``:
-    ///
-    /// repeatedly replaces the adjacent pair with the lowest rank via the
-    /// learned [`MergeTable`].
-    ///
-    /// It exits when:
-    /// - EITHER the tail has collapsed to a single symbol (no more pairs to inspect)
-    /// - OR no adjacent pair in the new tail appear in the [`MergeTable`]
-    pub fn apply_bpe(&self, symbols: &mut Vec<TokenId>, from: usize) {
-        while symbols.len() > from + 1 {
-            let best = symbols[from..]
-                .windows(2)
-                .enumerate()
-                .filter_map(|(i, w)| {
-                    let pair = TokenPair::new(w[0], w[1]);
-                    self.get(pair).map(|merge| (merge, i))
-                })
-                .min_by_key(|(merge, i)| (merge.rank, *i));
-
-            let Some((merge, i)) = best else { break };
-            // replace the pair with the fused one
-            symbols[from + i] = merge.merged;
-            symbols.remove(from + i + 1);
-        }
-    }
 }
 
-/// One merge rule: the pair it applies to is the key in [`MergeTable`],
-/// `merged` is the vocab id of the concatenation.
+/// Merge a [`TokenPair`] key into the vocab id `merged`, with priority `rank`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Merge {
-    /// Position in the merges list; lower merges first. A priority, not a
-    /// token id.
+    /// Position in the merges list, lower merging first; a priority, not a token id.
     pub rank: u32,
     pub merged: TokenId,
 }
@@ -129,20 +116,23 @@ mod tests {
     #[test]
     fn apply_bpe_merges_lowest_rank_first_then_leftmost() {
         let lower_merges = table(LOWER);
+        let lower = apply(vec![0, 1, 2, 3, 4], &lower_merges);
         assert_eq!(
-            apply(vec![0, 1, 2, 3, 4], &lower_merges),
+            lower,
             vec![8],
             "merges must apply in rank order until no pair is learned"
         );
+        let lowers = apply(vec![0, 1, 2, 3, 4, 9], &lower_merges);
         assert_eq!(
-            apply(vec![0, 1, 2, 3, 4, 9], &lower_merges),
+            lowers,
             vec![8, 9],
             "symbols without a learned pair must pass through"
         );
 
         let self_merge = table(&[((0, 0), 1)]);
+        let triple_merged = apply(vec![0, 0, 0], &self_merge);
         assert_eq!(
-            apply(vec![0, 0, 0], &self_merge),
+            triple_merged,
             vec![1, 0],
             "rank ties must merge the leftmost pair first"
         );
@@ -156,32 +146,40 @@ mod tests {
         assert_eq!(
             symbols,
             vec![0, 1, 2],
-            "symbols before `from` must never merge"
+            "symbols before `tail_start` must never merge"
         );
     }
 
     #[test]
     fn from_merges_resolves_every_merge_to_vocab_ids() {
-        let vocab = TextTokenIdBmap::new(strings(&["a", "b", "ab", "abb"])).unwrap();
+        let tokens = strings(&["a", "b", "ab", "abb"]);
+        let vocab = TextTokenIdBmap::new(tokens).unwrap();
 
-        let merges = BPEMergeTable::from_merges(&strings(&["a b", "ab b", "a b"]), &vocab).unwrap();
+        let merge_lines = strings(&["a b", "ab b", "a b"]);
+        let merges = BPEMergeTable::from_merges(&merge_lines, &vocab).unwrap();
+        let a_b = TokenPair::new(0, 1);
+        let a_b_merge = merges.get(a_b);
         assert_eq!(
-            merges.get(TokenPair::new(0, 1)),
+            a_b_merge,
             Some(Merge { rank: 0, merged: 2 }),
             "a merge line must map its id pair to the concatenation id, first rank winning"
         );
+        let ab_b = TokenPair::new(2, 1);
+        let ab_b_merge = merges.get(ab_b);
         assert_eq!(
-            merges.get(TokenPair::new(2, 1)),
+            ab_b_merge,
             Some(Merge { rank: 1, merged: 3 }),
             "a merge's rank must be its line index"
         );
 
-        let not_in_vocab = BPEMergeTable::from_merges(&strings(&["b b"]), &vocab);
+        let unknown_merge_lines = strings(&["b b"]);
+        let not_in_vocab = BPEMergeTable::from_merges(&unknown_merge_lines, &vocab);
+        let is_rejected = matches!(
+            not_in_vocab,
+            Err(TokenizerError::MergeNotInVocab { index: 0, .. })
+        );
         assert!(
-            matches!(
-                not_in_vocab,
-                Err(TokenizerError::MergeNotInVocab { index: 0, .. })
-            ),
+            is_rejected,
             "a merge whose concatenation is not a vocab token must be rejected"
         );
     }
@@ -189,13 +187,12 @@ mod tests {
     fn table(merges: &[((u32, u32), u32)]) -> BPEMergeTable {
         let mut table = BPEMergeTable::with_capacity(merges.len());
         for (rank, &((left, right), merged)) in merges.iter().enumerate() {
-            table.insert(
-                TokenPair::new(left, right),
-                Merge {
-                    rank: rank as u32,
-                    merged,
-                },
-            );
+            let pair = TokenPair::new(left, right);
+            let rule = Merge {
+                rank: rank as u32,
+                merged,
+            };
+            table.insert(pair, rule);
         }
         table
     }
@@ -206,6 +203,6 @@ mod tests {
     }
 
     fn strings(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
+        items.iter().map(|item| item.to_string()).collect()
     }
 }

@@ -1,5 +1,6 @@
 use crate::gguf::ValueType;
 
+/// Enumerates the ways reading or querying a GGUF file can fail.
 #[derive(Debug, thiserror::Error)]
 pub enum GgufError {
     #[error(transparent)]

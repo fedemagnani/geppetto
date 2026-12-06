@@ -1,25 +1,4 @@
-//! The panel-packed tile: the NEON register tile of `neon` fed from one
-//! sequential stream instead of `ROWS` parallel ones.
-//!
-//! The stream probe measured this machine's prefetcher sustaining full
-//! streaming bandwidth (~73 GB/s) for at most 2 concurrent forward
-//! streams, halving at 4 -- which is why every wider register tile lost
-//! despite asm-perfect codegen. This kernel spends the [`pack`] hook to
-//! dissolve the streams: each group of `ROWS` weight rows is interleaved
-//! chunk-wise into one contiguous panel at model load, so the hot loop
-//! walks one forward stream while keeping the wide tile's
-//! `1 + 1/ROWS` loads per FMA.
-//!
-//! Padding replaces every tail path. Panels are zero-padded to a full
-//! `ROWS` rows and to a `k` multiple of the chunk width, and the
-//! activation rows are copied once per call into a zero-padded scratch
-//! region ([`scratch_len`] is the family's first non-zero answer), so the
-//! tile loop is the whole kernel: no remainder dots, no scalar `k` tail.
-//! Zero rows cost zero output -- a padded lane only ever multiplies into
-//! a sum nobody reads.
-//!
-//! [`pack`]: MatmulNtKernel::pack
-//! [`scratch_len`]: MatmulNtKernel::scratch_len
+//! Provides the panel-packed NEON kernel: `ROWS` weight rows interleaved into one sequential stream at pack time.
 
 use std::arch::aarch64::{vdupq_n_f32, vfmaq_f32, vld1q_f32};
 
@@ -27,57 +6,47 @@ use super::neon::sum_lanes;
 use super::{FLOATS_IN_VECTOR, assert_matmul_nt_shapes};
 
 use crate::arena::Arena;
-use crate::tensor::{MatmulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
+use crate::tensor::{MatMulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
 
-/// The packed kernel: `ROWS` weight rows per panel, `VECS` accumulator
-/// vectors per row, the register budget of the unpacked NEON tile
-/// (`(ROWS + 1) x VECS <= 32`) with the stream count always 2: the
-/// activations and the panel. The default tile is the bench sweep's peak,
-/// 8 rows x 2 vectors: with the stream cliff dissolved, wider reuse
-/// finally pays, and the deepest tile that still fits the register file
-/// wins on every shape.
+/// Computes matmul_nt over [`PackedPanels`] with a NEON `ROWS x VECS` tile, reading two sequential streams.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MatMulNtPackedNeon<const ROWS: usize = 8, const VECS: usize = 2>;
 
-/// A weight repacked into panels: groups of `ROWS` rows interleaved
-/// chunk-wise -- `LANES` floats of row 0, of row 1, ... of row
-/// `ROWS - 1`, then every row's next chunk -- so one panel is read start
-/// to end as a single sequential stream. Rows are zero-padded to a full
-/// last panel and `k` to a multiple of the chunk width; the
-/// arena backing keeps the whole pack one 64-byte-aligned allocation.
+/// Holds a weight packed into zero-padded panels of `ROWS` rows interleaved chunk-wise, each read as one sequential stream.
 pub struct PackedPanels<const ROWS: usize, const VECS: usize> {
     panels: Arena,
     n: usize,
     k: usize,
 }
 
-impl<const ROWS: usize, const VECS: usize> MatmulNtKernel for MatMulNtPackedNeon<ROWS, VECS> {
+impl<const ROWS: usize, const VECS: usize> MatMulNtKernel for MatMulNtPackedNeon<ROWS, VECS> {
     type Weights = PackedPanels<ROWS, VECS>;
 
     fn pack(&self, b: WeightTensor) -> PackedPanels<ROWS, VECS> {
         const {
-            assert!(ROWS > 0 && VECS > 0);
+            let is_non_empty_tile = ROWS > 0 && VECS > 0;
+            assert!(is_non_empty_tile);
         }
         let view = b.view();
         let (n, k) = (view.rows(), view.cols());
         let lanes = FLOATS_IN_VECTOR * VECS;
+        // k_pad = ceil(k / lanes) * lanes
         let k_pad = k.next_multiple_of(lanes);
         let n_panels = n.div_ceil(ROWS);
 
         let mut panels = Arena::new(n_panels * ROWS * k_pad);
         let panel_len = ROWS * k_pad;
         let data = panels.floats_mut();
-        // every slot is written exactly once: a source chunk where the
-        // weight has one, zeros in the k tail and the missing rows of a
-        // partial last panel
-        for (dst, slot) in data.chunks_exact_mut(lanes).enumerate() {
-            let panel = dst * lanes / panel_len;
-            let within = dst * lanes % panel_len;
-            let chunk = within / (ROWS * lanes);
-            let row = within / lanes % ROWS;
+        for (dst_chunk, slot) in data.chunks_exact_mut(lanes).enumerate() {
+            // offset = dst_chunk * lanes = panel * panel_len + chunk * ROWS * lanes + row * lanes
+            let panel = dst_chunk * lanes / panel_len;
+            let within_panel = dst_chunk * lanes % panel_len;
+            let chunk = within_panel / (ROWS * lanes);
+            let row = within_panel / lanes % ROWS;
             let j = panel * ROWS + row;
             let src_start = chunk * lanes;
-            if j >= n || src_start >= k {
+            let is_padding_chunk = j >= n || src_start >= k;
+            if is_padding_chunk {
                 slot.fill(0.0);
                 continue;
             }
@@ -90,10 +59,11 @@ impl<const ROWS: usize, const VECS: usize> MatmulNtKernel for MatMulNtPackedNeon
         PackedPanels { panels, n, k }
     }
 
-    /// One zero-padded copy of the activations: `m` rows of `k_pad`.
+    /// Returns the scratch len of one zero-padded activation copy: `m * k_pad`.
     fn scratch_len(&self, m: usize, k: usize, _n: usize) -> usize {
         let lanes = FLOATS_IN_VECTOR * VECS;
-        m * k.next_multiple_of(lanes)
+        let k_pad = k.next_multiple_of(lanes);
+        m * k_pad
     }
 
     fn matmul_nt(
@@ -107,9 +77,7 @@ impl<const ROWS: usize, const VECS: usize> MatmulNtKernel for MatMulNtPackedNeon
     }
 }
 
-/// The driver. Panels run outer, activation rows inner: at `m > 1` the
-/// panel then stays cache-hot across every row instead of the whole
-/// weight being re-streamed per row; at `m = 1` the orders coincide.
+/// Computes matmul_nt panel-outer, row-inner, so each panel stays cache-hot across activation rows.
 #[hotpath::measure]
 fn matmul_nt_packed<const ROWS: usize, const VECS: usize>(
     a: TensorView,
@@ -119,19 +87,21 @@ fn matmul_nt_packed<const ROWS: usize, const VECS: usize>(
 ) {
     let (m, k, n) = (a.rows(), a.cols(), b.n);
     let packed_shape = Shape::new(n, b.k);
-    assert_matmul_nt_shapes(a.shape(), packed_shape, out.shape());
+    let (a_shape, out_shape) = (a.shape(), out.shape());
+    assert_matmul_nt_shapes(a_shape, packed_shape, out_shape);
 
     let k_pad = k.next_multiple_of(FLOATS_IN_VECTOR * VECS);
     let a_pad = &mut scratch[..m * k_pad];
     for (i, row_pad) in a_pad.chunks_exact_mut(k_pad).enumerate() {
-        row_pad[..k].copy_from_slice(a.row(i));
+        let a_row = a.row(i);
+        row_pad[..k].copy_from_slice(a_row);
         row_pad[k..].fill(0.0);
     }
 
     let panel_len = ROWS * k_pad;
     let panels = b.panels.floats();
-    for (pi, panel) in panels.chunks_exact(panel_len).enumerate() {
-        let j = pi * ROWS;
+    for (panel_index, panel) in panels.chunks_exact(panel_len).enumerate() {
+        let j = panel_index * ROWS;
         let width = ROWS.min(n - j);
         for (i, row_pad) in a_pad.chunks_exact(k_pad).enumerate() {
             let sums = panel_tile::<ROWS, VECS>(row_pad, panel);
@@ -141,9 +111,7 @@ fn matmul_nt_packed<const ROWS: usize, const VECS: usize>(
     }
 }
 
-/// One panel against one padded activation row: the NEON register tile
-/// with its `ROWS x VECS` `vld1q_f32` loads walking the panel strictly
-/// forward, one stream, no tails.
+/// Computes one panel tile against one padded activation row, walking the panel strictly forward with no tails.
 #[inline(always)]
 fn panel_tile<const ROWS: usize, const VECS: usize>(a_pad: &[f32], panel: &[f32]) -> [f32; ROWS] {
     let k_pad = a_pad.len();
@@ -151,10 +119,7 @@ fn panel_tile<const ROWS: usize, const VECS: usize>(a_pad: &[f32], panel: &[f32]
     assert_eq!(panel.len(), ROWS * k_pad);
     assert_eq!(k_pad % lanes, 0);
 
-    // SAFETY: `a` loads read 4 floats at `base + 4v` with
-    // `base + lanes <= k_pad`; panel loads advance 4 floats per read,
-    // `ROWS x VECS` reads per chunk for `k_pad / lanes` chunks, exactly
-    // `panel.len()` floats.
+    // SAFETY: `a` loads stay below `base + lanes <= k_pad`; panel loads read exactly `ROWS * VECS * 4 * k_pad / lanes == panel.len()` floats.
     unsafe {
         let mut acc = [[vdupq_n_f32(0.0); VECS]; ROWS];
         let a_ptr = a_pad.as_ptr();

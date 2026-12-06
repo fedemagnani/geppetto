@@ -1,59 +1,63 @@
-//! The measured unit: one kernel x shape cell on synthetic data.
+//! Defines the matmul_nt workload: one kernel x shape cell on synthetic data.
 
 use std::hint::black_box;
 
 use geppetto::bench::{SampleBudget, Samples, TimedCall};
 use geppetto::tensor::test::{Rng, weight_tensor};
-use geppetto::tensor::{MatmulNtKernel, Shape, TensorView, TensorViewMut};
+use geppetto::tensor::{MatMulNtKernel, Shape, TensorView, TensorViewMut};
 
-/// One kernel x shape cell: synthetic operands built once, buffers reused
-/// across every timed call. The RNG is a construction detail -- each cell
-/// seeds its own, so a cell's data never depends on which cells ran before
-/// it.
-pub struct Sampler<'k, K: MatmulNtKernel> {
+/// Holds one kernel x shape workload: seeded synthetic operands built once, buffers reused across timed calls.
+pub struct MatMulNtWorkload<'k, K: MatMulNtKernel> {
     kernel: &'k K,
-    a: Shape,
-    out: Shape,
+    input_shape: Shape,
+    output_shape: Shape,
     input: Vec<f32>,
-    packed: K::Weights,
-    out_buf: Vec<f32>,
+    packed_weight: K::Weights,
+    output: Vec<f32>,
     scratch: Vec<f32>,
 }
 
-impl<'k, K: MatmulNtKernel> Sampler<'k, K> {
+impl<'k, K: MatMulNtKernel> MatMulNtWorkload<'k, K> {
     /// Builds `[m, k]` activations and an `[n, k]` weight, transposed at rest per the nt convention.
-    pub fn new(kernel: &'k K, m: usize, k: usize, n: usize) -> Sampler<'k, K> {
+    pub fn new(kernel: &'k K, m: usize, k: usize, n: usize) -> MatMulNtWorkload<'k, K> {
         let mut rng = Rng::new(0xBE7C4);
-        let input = rng.vec(m * k, 1.0);
-        let weight = rng.vec(n * k, 1.0);
-        let packed = kernel.pack(weight_tensor(&weight, n, k));
-        let scratch = vec![0.0f32; kernel.scratch_len(m, k, n)];
-        let out_buf = vec![0.0f32; m * n];
-        Sampler {
+        let input = rng.uniform_vec(m * k, 1.0);
+        let weight = rng.uniform_vec(n * k, 1.0);
+        let raw_weight = weight_tensor(&weight, n, k);
+        let packed_weight = kernel.pack(raw_weight);
+        let scratch_len = kernel.scratch_len(m, k, n);
+        let scratch = vec![0.0f32; scratch_len];
+        let output = vec![0.0f32; m * n];
+        let input_shape = Shape::new(m, k);
+        let output_shape = Shape::new(m, n);
+        MatMulNtWorkload {
             kernel,
-            a: Shape::new(m, k),
-            out: Shape::new(m, n),
+            input_shape,
+            output_shape,
             input,
-            packed,
-            out_buf,
+            packed_weight,
+            output,
             scratch,
         }
     }
 
-    /// One matmul call, black-boxed: the unit both warmup and sampling
-    /// measure. View mounting rides inside the measured region; it is two
-    /// stack constructions, noise against a microseconds-scale kernel.
-    fn call(&mut self) {
-        let a = TensorView::contiguous(black_box(&self.input), self.a);
-        let out = TensorViewMut::contiguous(&mut self.out_buf, self.out);
-        self.kernel
-            .matmul_nt(a, &self.packed, out, &mut self.scratch);
-        black_box(&self.out_buf);
+    /// Samples the matmul under `budget`, consuming the workload.
+    pub fn compute_samples(mut self, budget: SampleBudget) -> Samples {
+        let mut timed = TimedCall::new(|| self.run_matmul());
+        timed.sample(budget)
     }
 
-    /// Samples the call under `budget`, consuming the workload.
-    pub fn compute_samples(mut self, budget: SampleBudget) -> Samples {
-        let mut timed = TimedCall::new(|| self.call());
-        timed.sample(budget)
+    /// Runs one black-boxed matmul call, view mounting included.
+    fn run_matmul(&mut self) {
+        let input = black_box(&self.input);
+        let input_view = TensorView::contiguous(input, self.input_shape);
+        let output_view = TensorViewMut::contiguous(&mut self.output, self.output_shape);
+        self.kernel.matmul_nt(
+            input_view,
+            &self.packed_weight,
+            output_view,
+            &mut self.scratch,
+        );
+        black_box(&self.output);
     }
 }

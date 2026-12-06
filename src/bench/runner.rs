@@ -9,7 +9,7 @@ use crate::gpt2::{Gpt2Model, ModelError};
 use crate::sampling::Greedy;
 use crate::tokenizer::{TokenId, Tokenizer, TokenizerError};
 
-/// Loads the model once and runs scenarios against it.
+/// Measure scenarios with a harness that loads the model once.
 pub struct Harness {
     model_path: PathBuf,
     model: Gpt2Model,
@@ -18,73 +18,83 @@ pub struct Harness {
 }
 
 impl Harness {
-    /// Runs one scenario: `warmup` discarded runs, then `samples` measured
-    /// ones. Warmup exists because the first run pays for cold pages, a cold
-    /// branch predictor and an unboosted clock.
-    pub fn run(
+    pub fn load(model_path: &Path) -> Result<Harness, BenchError> {
+        let file = GgufFile::open(model_path)?;
+        let model = Gpt2Model::from_gguf(&file)?;
+        let tokenizer = Tokenizer::from_gguf(&file)?;
+        let corpus_tokens = tokenizer.encode(CORPUS)?;
+        let has_corpus_tokens = !corpus_tokens.is_empty();
+        assert!(has_corpus_tokens, "corpus tokenized to nothing");
+
+        let model_path = model_path.to_path_buf();
+        Ok(Harness {
+            model_path,
+            model,
+            corpus_tokens,
+        })
+    }
+
+    /// Measure one scenario: `warmup` discarded runs, then `samples` measured ones.
+    pub fn measure_scenario(
         &self,
         scenario: Scenario,
         samples: usize,
         warmup: usize,
     ) -> Result<ScenarioResult, BenchError> {
         let n_ctx = self.model.hparams().n_ctx;
-        if scenario.max_context() > n_ctx {
+        let needed = scenario.max_context();
+        let is_context_too_small = needed > n_ctx;
+        if is_context_too_small {
             return Err(BenchError::ContextTooSmall {
                 scenario,
-                needed: scenario.max_context(),
+                needed,
                 n_ctx,
             });
         }
 
-        for _ in 0..warmup {
-            self.run_once(scenario)?;
+        for _warmup_index in 0..warmup {
+            self.measure_once(scenario)?;
         }
         let mut measurements = Vec::with_capacity(samples);
-        for _ in 0..samples {
-            let measurement = self.run_once(scenario)?;
+        for _sample_index in 0..samples {
+            let measurement = self.measure_once(scenario)?;
             measurements.push(measurement);
         }
+        let peak_rss_bytes = crate::bench::peak_rss_bytes();
         Ok(ScenarioResult {
             scenario,
             measurements,
-            peak_rss_bytes: crate::bench::peak_rss_bytes(),
+            peak_rss_bytes,
         })
     }
 
-    fn run_once(&self, scenario: Scenario) -> Result<Measurement, BenchError> {
+    fn measure_once(&self, scenario: Scenario) -> Result<Measurement, BenchError> {
         match scenario {
             Scenario::Load => self.measure_load(),
-            Scenario::Decode {
-                prompt,
-                new_tokens: n,
-            } => self.measure_decode(prompt, n),
+            Scenario::Decode { prompt, new_tokens } => self.measure_decode(prompt, new_tokens),
             Scenario::Prefill { prompt } => self.measure_prefill(prompt),
         }
     }
 
-    /// Times opening the file and building the model. Reported as a duration;
-    /// there are no tokens to charge it against.
+    /// Measure opening the file and building the model, charging no tokens.
     fn measure_load(&self) -> Result<Measurement, BenchError> {
         let allocs_before = AllocStats::now();
         let started = Instant::now();
         let file = GgufFile::open(&self.model_path)?;
         let model = Gpt2Model::from_gguf(&file)?;
         let elapsed = started.elapsed();
-        // keep the model alive until after the clock stops, so the timing does
-        // not accidentally include or exclude its drop
         std::hint::black_box(&model);
 
+        let allocs = AllocStats::since_snapshot(allocs_before);
         Ok(Measurement {
             elapsed,
             tokens: 0,
             forward_calls: 0,
-            allocs: AllocStats::since_snapshot(allocs_before),
+            allocs,
         })
     }
 
-    /// Times `new_tokens` single-token steps on top of a prefilled prompt.
-    /// The prefill itself is deliberately outside the clock: this is the
-    /// steady-state KPI, not a mixed one.
+    /// Measure `new_tokens` single-token steps on top of an untimed prefill.
     fn measure_decode(
         &self,
         prompt_len: usize,
@@ -93,44 +103,41 @@ impl Harness {
         let prompt = self.prompt(prompt_len);
         let config = GenerationConfig {
             max_new_tokens: new_tokens + 1,
-            // never stop early: a short run would silently become a different
-            // measurement from the one requested
             eos: None,
         };
         let mut generator = Generator::new(&self.model, Greedy, config, &prompt)?;
-
-        // untimed: this call carries the whole prompt forward
-        generator.next_token()?;
+        let _untimed_prefill_token = generator.next_token()?;
 
         let allocs_before = AllocStats::now();
         let started = Instant::now();
-        let mut produced = 0;
-        for _ in 0..new_tokens {
-            if generator.next_token()?.is_none() {
+        let mut produced_tokens = 0;
+        for _step_index in 0..new_tokens {
+            let next_token = generator.next_token()?;
+            let is_exhausted = next_token.is_none();
+            if is_exhausted {
                 break;
             }
-            produced += 1;
+            produced_tokens += 1;
         }
         let elapsed = started.elapsed();
         let allocs = AllocStats::since_snapshot(allocs_before);
 
-        if produced == 0 {
-            return Err(BenchError::NoTokens(Scenario::Decode {
+        if produced_tokens == 0 {
+            let scenario = Scenario::Decode {
                 prompt: prompt_len,
                 new_tokens,
-            }));
+            };
+            return Err(BenchError::NoTokens(scenario));
         }
         Ok(Measurement {
             elapsed,
-            tokens: produced,
-            // decoding runs one forward pass per token
-            forward_calls: produced,
+            tokens: produced_tokens,
+            forward_calls: produced_tokens,
             allocs,
         })
     }
 
-    /// Times the single forward pass that consumes the whole prompt, which is
-    /// also the time to first token.
+    /// Measure the single forward pass consuming the whole prompt, i.e. the time to first token.
     fn measure_prefill(&self, prompt_len: usize) -> Result<Measurement, BenchError> {
         let prompt = self.prompt(prompt_len);
         let config = GenerationConfig {
@@ -145,54 +152,36 @@ impl Harness {
         let elapsed = started.elapsed();
         let allocs = AllocStats::since_snapshot(allocs_before);
 
-        if token.is_none() {
-            return Err(BenchError::NoTokens(Scenario::Prefill {
-                prompt: prompt_len,
-            }));
+        let is_exhausted = token.is_none();
+        if is_exhausted {
+            let scenario = Scenario::Prefill { prompt: prompt_len };
+            return Err(BenchError::NoTokens(scenario));
         }
         Ok(Measurement {
             elapsed,
-            // the prompt is the work that was done, so it is what gets charged
             tokens: prompt_len,
-            // however long the prompt, a prefill is a single forward pass
             forward_calls: 1,
             allocs,
         })
     }
 
-    pub fn load(model_path: &Path) -> Result<Harness, BenchError> {
-        let file = GgufFile::open(model_path)?;
-        let model = Gpt2Model::from_gguf(&file)?;
-        let tokenizer = Tokenizer::from_gguf(&file)?;
-        let corpus_tokens = tokenizer.encode(CORPUS)?;
-        assert!(!corpus_tokens.is_empty(), "corpus tokenized to nothing");
-
-        Ok(Harness {
-            model_path: model_path.to_path_buf(),
-            model,
-            corpus_tokens,
-        })
-    }
-
-    /// A prompt of exactly `n` tokens, by cycling the corpus.
-    fn prompt(&self, n: usize) -> Vec<TokenId> {
-        self.corpus_tokens.iter().copied().cycle().take(n).collect()
+    /// Build a prompt of exactly `prompt_len` tokens by cycling the corpus.
+    fn prompt(&self, prompt_len: usize) -> Vec<TokenId> {
+        self.corpus_tokens
+            .iter()
+            .copied()
+            .cycle()
+            .take(prompt_len)
+            .collect()
     }
 }
 
-/// One timed run of one scenario.
+/// Record one timed run of one scenario.
 #[derive(Debug, Clone, Copy)]
 pub struct Measurement {
     pub elapsed: Duration,
     pub tokens: usize,
-    /// Forward passes inside the timed region: one per token when decoding,
-    /// exactly one for a prefill however long the prompt.
-    ///
-    /// Allocations are reported against this rather than against `tokens`,
-    /// because the forward pass is what allocates. Dividing a prefill's
-    /// allocations by its prompt length would report the same work as ~8 per
-    /// token at a 128-token prompt and ~2 at 512, which says nothing about
-    /// the code.
+    /// Forward passes in the timed region, the allocation denominator since the forward pass is what allocates.
     pub forward_calls: usize,
     /// `None` when the counting allocator is not installed.
     pub allocs: Option<AllocStats>,
@@ -226,41 +215,38 @@ pub struct ScenarioResult {
 }
 
 impl ScenarioResult {
-    pub fn samples(&self) -> usize {
-        self.measurements.len()
-    }
-
     pub fn tokens_per_second(&self) -> Samples {
-        Samples::new(
-            self.measurements
-                .iter()
-                .map(Measurement::tokens_per_second)
-                .collect(),
-        )
+        let tokens_per_second = self
+            .measurements
+            .iter()
+            .map(Measurement::tokens_per_second)
+            .collect();
+        Samples::new(tokens_per_second)
     }
 
     pub fn seconds(&self) -> Samples {
-        Samples::new(
-            self.measurements
-                .iter()
-                .map(|m| m.elapsed.as_secs_f64())
-                .collect(),
-        )
+        let seconds = self
+            .measurements
+            .iter()
+            .map(|measurement| measurement.elapsed.as_secs_f64())
+            .collect();
+        Samples::new(seconds)
     }
 
-    /// Milliseconds per timed token; for prefill this is the per-prompt-token
-    /// cost, for decode the inter-token latency.
+    /// Measure milliseconds per timed token: per prompt token for prefill, inter-token latency for decode.
     pub fn millis_per_token(&self) -> Samples {
-        Samples::new(
-            self.measurements
-                .iter()
-                .map(|m| m.elapsed.as_secs_f64() * 1000.0 / m.tokens as f64)
-                .collect(),
-        )
+        let millis_per_token = self
+            .measurements
+            .iter()
+            .map(|measurement| {
+                let millis = measurement.elapsed.as_secs_f64() * 1000.0;
+                millis / measurement.tokens as f64
+            })
+            .collect();
+        Samples::new(millis_per_token)
     }
 
-    /// Allocations per forward pass. Comparable across decode and prefill,
-    /// unlike a per-token figure.
+    /// Collect allocations per forward pass, comparable across decode and prefill.
     pub fn allocs_per_forward(&self) -> Option<Samples> {
         let per_forward: Option<Vec<f64>> = self
             .measurements
@@ -279,8 +265,11 @@ impl ScenarioResult {
         per_forward.map(Samples::new)
     }
 
-    /// Process peak RSS once this scenario finished. Monotonic, so the jump
-    /// from the previous scenario is what this one cost.
+    pub fn samples(&self) -> usize {
+        self.measurements.len()
+    }
+
+    /// Get the monotonic process peak RSS once this scenario finished, so the jump from the previous one is its cost.
     pub const fn peak_rss_bytes(&self) -> Option<u64> {
         self.peak_rss_bytes
     }

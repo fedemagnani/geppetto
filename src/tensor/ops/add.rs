@@ -1,11 +1,10 @@
 use crate::tensor::{TensorView, TensorViewMut};
 
-/// `out += rhs`, elementwise and in place. `rhs` is either the same shape as
-/// `out` or a single row (`[1, out.cols()]`) broadcast across every row --
-/// the bias-add the FFN and attention projections need.
+/// Adds `rhs` into `out` elementwise, broadcasting a single-row `rhs` across every row.
 #[hotpath::measure]
 pub fn add(mut out: TensorViewMut, rhs: TensorView) {
-    let broadcast = rhs.rows() == 1 && out.rows() != 1;
+    let is_broadcast = rhs.rows() == 1 && out.rows() != 1;
+    let is_row_count_match = out.rows() == rhs.rows();
     assert_eq!(
         out.cols(),
         rhs.cols(),
@@ -14,16 +13,16 @@ pub fn add(mut out: TensorViewMut, rhs: TensorView) {
         rhs.shape(),
     );
     assert!(
-        broadcast || out.rows() == rhs.rows(),
+        is_broadcast || is_row_count_match,
         "add: row mismatch, {} vs {}",
         out.shape(),
         rhs.shape(),
     );
 
     for r in 0..out.rows() {
-        let rhs_row = if broadcast { rhs.row(0) } else { rhs.row(r) };
-        let row = out.row_mut(r);
-        for (slot, &bias) in row.iter_mut().zip(rhs_row) {
+        let rhs_row = if is_broadcast { rhs.row(0) } else { rhs.row(r) };
+        let out_row = out.row_mut(r);
+        for (slot, &bias) in out_row.iter_mut().zip(rhs_row) {
             *slot += bias;
         }
     }
@@ -67,7 +66,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "column mismatch")]
     fn column_mismatch_panics() {
-        let _ = add_vec(
+        let _out = add_vec(
             &[1.0, 2.0, 3.0],
             Shape::new(1, 3),
             &[1.0, 2.0],
@@ -75,13 +74,12 @@ mod tests {
         );
     }
 
-    /// `a += b` over fresh views, returning the mutated buffer.
-    fn add_vec(a: &[f32], a_shape: Shape, b: &[f32], b_shape: Shape) -> Vec<f32> {
-        let mut out = a.to_vec();
-        add(
-            TensorViewMut::contiguous(&mut out, a_shape),
-            TensorView::contiguous(b, b_shape),
-        );
-        out
+    /// Adds `rhs` into a copy of `out` over fresh views, returning the mutated copy.
+    fn add_vec(out: &[f32], out_shape: Shape, rhs: &[f32], rhs_shape: Shape) -> Vec<f32> {
+        let mut sum = out.to_vec();
+        let out_view = TensorViewMut::contiguous(&mut sum, out_shape);
+        let rhs_view = TensorView::contiguous(rhs, rhs_shape);
+        add(out_view, rhs_view);
+        sum
     }
 }

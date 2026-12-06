@@ -1,54 +1,26 @@
-//! The register-tiled GEMV kernel: one `a` row against `ROWS` weight rows
-//! at a time, each loaded `a` vector reused `ROWS` times.
-//!
-//! The dot family measured itself into the load-port ceiling: two loads
-//! feed every FMA, so the FP pipes idle waiting on loads (see [`Fma`]).
-//! Tiling attacks exactly that ratio -- a tile loads one `a` chunk and
-//! `ROWS` `b` chunks per `ROWS` accumulations, `1 + 1/ROWS` loads per FMA
-//! instead of 2. Latency hiding shifts sources too: the dot needed 4
-//! accumulator vectors on one row to keep the pipes busy; here `ROWS`
-//! independent rows provide chains for free, so `LANES` can shrink and
-//! the register file spend moves from depth to breadth.
-//!
-//! Breaks the one-dot-per-output shape, so it implements
-//! [`MatmulNtKernel`] directly rather than riding [`DotMatMulNt`].
-//!
-//! [`DotMatMulNt`]: super::DotMatMulNt
+//! Provides the register-tiled GEMV kernel: one loaded `a` chunk reused across `ROWS` weight rows.
 
 use std::marker::PhantomData;
 
 use super::{DotProduct, DotProductAutoVec, assert_matmul_nt_shapes};
 use crate::tensor::ops::mul_add::{Fma, MulAdd, Unfused};
-use crate::tensor::{MatmulNtKernel, TensorView, TensorViewMut, WeightTensor};
+use crate::tensor::{MatMulNtKernel, TensorView, TensorViewMut, WeightTensor};
 
-/// The row-tiled kernel: `out[i, j..j+ROWS] = tile(a row i, b rows j..)`,
-/// raw weights (identity pack), zero scratch. `ROWS` is the reuse factor
-/// per loaded `a` chunk; `LANES` the accumulator width per row. Both must
-/// be compile-time so the `ROWS x LANES` accumulator block stays in
-/// registers: on 128-bit NEON that block plus one `LANES`-wide `a` chunk
-/// occupies `(ROWS + 1) x LANES / 4` of the 32 vector registers.
-///
-/// The default tile is the bench sweep's peak, 2 rows x 16 lanes: the dot
-/// family's proven width, reused once. The naive register math promised
-/// more -- (4, 16) fits in 20 vectors on paper -- but every ROWS > 2 tile
-/// measured at or below the untiled dot, (4, 16) and (8, 8) collapsing to
-/// ~7 GFLOP/s: LLVM keeps a 2-row accumulator block in registers but
-/// spills wider ones to the stack, and a spilled tile pays its loads back
-/// with interest.
+/// Computes matmul_nt register-tiled: `ROWS` weight rows per loaded `a` chunk, `LANES` accumulators per row, raw weights, zero scratch.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MatMulNtTiled<A, const ROWS: usize = 2, const LANES: usize = 16> {
     _strategy: PhantomData<A>,
 }
 
-/// The tiled kernel with plain mul-then-add lanes.
+/// Aliases the tiled kernel with unfused lanes.
 pub type MatMulNtTiledUnfused<const ROWS: usize = 2, const LANES: usize = 16> =
     MatMulNtTiled<Unfused, ROWS, LANES>;
 
-/// The tiled kernel with explicitly fused lanes.
+/// Aliases the tiled kernel with fused lanes.
 pub type MatMulNtTiledFma<const ROWS: usize = 2, const LANES: usize = 16> =
     MatMulNtTiled<Fma, ROWS, LANES>;
 
-impl<A: MulAdd, const ROWS: usize, const LANES: usize> MatmulNtKernel
+impl<A: MulAdd, const ROWS: usize, const LANES: usize> MatMulNtKernel
     for MatMulNtTiled<A, ROWS, LANES>
 {
     type Weights = WeightTensor;
@@ -62,24 +34,23 @@ impl<A: MulAdd, const ROWS: usize, const LANES: usize> MatmulNtKernel
     }
 
     fn matmul_nt(&self, a: TensorView, b: &WeightTensor, out: TensorViewMut, _scratch: &mut [f32]) {
-        matmul_nt_tiled::<A, ROWS, LANES>(a, b.view(), out);
+        let b_view = b.view();
+        matmul_nt_tiled::<A, ROWS, LANES>(a, b_view, out);
     }
 }
 
-/// The driver: same convention and asserts as the dot driver, but the
-/// inner loop walks `n` in steps of `ROWS`. The `n % ROWS` remainder rows
-/// fall back to the family's best single-row dot at its own default lane
-/// count -- a tail of at most `ROWS - 1` outputs per call, not worth a
-/// second tile shape.
+/// Computes matmul_nt `ROWS` outputs per tile, falling back to the autovec dot for the `n % ROWS` tail.
 #[hotpath::measure]
 fn matmul_nt_tiled<A: MulAdd, const ROWS: usize, const LANES: usize>(
     a: TensorView,
     b: TensorView,
     mut out: TensorViewMut,
 ) {
-    assert_matmul_nt_shapes(a.shape(), b.shape(), out.shape());
+    let (a_shape, b_shape, out_shape) = (a.shape(), b.shape(), out.shape());
+    assert_matmul_nt_shapes(a_shape, b_shape, out_shape);
     let (m, n) = (a.rows(), b.rows());
 
+    // n_tiled = floor(n / ROWS) * ROWS
     let n_tiled = n / ROWS * ROWS;
     for i in 0..m {
         let a_row = a.row(i);
@@ -91,15 +62,13 @@ fn matmul_nt_tiled<A: MulAdd, const ROWS: usize, const LANES: usize>(
         }
         let tail = out_row[n_tiled..].iter_mut();
         for (j, slot) in tail.enumerate() {
-            *slot = DotProductAutoVec::<A>::dot(a_row, b.row(n_tiled + j));
+            let b_row = b.row(n_tiled + j);
+            *slot = DotProductAutoVec::<A>::dot(a_row, b_row);
         }
     }
 }
 
-/// One tile: `ROWS` dots sharing every `a` load. The chunk loop loads one
-/// `LANES`-wide `a` chunk, then folds it into all `ROWS` accumulator
-/// blocks before the next load -- the reuse the whole kernel exists for.
-/// The `k % LANES` tail is scalar per row, same trade as the dot family.
+/// Computes one tile: `ROWS` dots sharing every `a` chunk load, scalar over the `k % LANES` tail.
 #[inline(always)]
 fn tile<A: MulAdd, const ROWS: usize, const LANES: usize>(
     a_row: &[f32],
@@ -109,12 +78,13 @@ fn tile<A: MulAdd, const ROWS: usize, const LANES: usize>(
     for b_row in b_rows {
         assert_eq!(b_row.len(), k);
     }
+    // k_tiled = floor(k / LANES) * LANES
     let k_tiled = k / LANES * LANES;
 
     let mut acc = [[0.0f32; LANES]; ROWS];
-    let a_chunks = a_row[..k_tiled].chunks_exact(LANES);
-    for (c, a_chunk) in a_chunks.enumerate() {
-        let base = c * LANES;
+    let (a_chunks, a_tail) = a_row.as_chunks::<LANES>();
+    for (chunk_index, a_chunk) in a_chunks.iter().enumerate() {
+        let base = chunk_index * LANES;
         for (row, acc_row) in acc.iter_mut().enumerate() {
             let b_chunk = &b_rows[row][base..base + LANES];
             for lane in 0..LANES {
@@ -123,7 +93,6 @@ fn tile<A: MulAdd, const ROWS: usize, const LANES: usize>(
         }
     }
 
-    let a_tail = &a_row[k_tiled..];
     let mut sums = [0.0f32; ROWS];
     for (row, sum) in sums.iter_mut().enumerate() {
         let b_tail = &b_rows[row][k_tiled..];

@@ -1,14 +1,6 @@
-//! The pre-allocated f32 arena backing all forward-pass memory.
-//!
-//! One allocation at model load, zero allocations on the hot path: a model's
-//! `Layout` sizes the arena once, splits it into a scratch partition (dead
-//! after every pass) and a persistent tail (the KV cache), and carves the
-//! scratch into named worst-case regions. The arena itself is dumb storage --
-//! all layout intelligence lives with the model.
+//! Pre-allocates the f32 arena backing all forward-pass memory.
 
-/// A fixed span of f32s whose start is 64-byte aligned. `Vec<f32>` only
-/// guarantees 4-byte alignment, so the buffer over-allocates by up to one
-/// cacheline and exposes the aligned subslice.
+/// Owns an over-allocated f32 arena buffer, hides its leading alignment padding, exposes the cacheline-aligned span.
 pub struct Arena {
     buf: Vec<f32>,
     start: usize,
@@ -16,43 +8,41 @@ pub struct Arena {
 }
 
 impl Arena {
-    /// The alignment target: one cacheline.
+    /// Counts the bytes of one cacheline, the alignment target.
     pub const CACHELINE_BYTES: usize = 64;
 
-    /// How many [`f32`] can be contained by a single cacheline; region sizes
-    /// round up to this.
+    /// Counts the floats per cacheline, the granularity region sizes align to.
     pub const ALIGN_FLOATS: usize = Self::CACHELINE_BYTES / size_of::<f32>();
 
-    /// Rounds a region size up to a whole number of cachelines: sizes that
-    /// are multiples of [`Self::ALIGN_FLOATS`] keep every region start
-    /// 64-byte aligned when carved from the arena's aligned base.
+    /// Allocates `len` usable floats starting on a 64-byte boundary.
+    pub fn new(len: usize) -> Self {
+        let max_leading_padding = Self::ALIGN_FLOATS - 1;
+        let buf = vec![0.0f32; len + max_leading_padding];
+        let leading_padding = buf.as_ptr().align_offset(Self::CACHELINE_BYTES);
+        Self {
+            buf,
+            start: leading_padding,
+            len,
+        }
+    }
+
+    /// Rounds a region size up to whole cachelines: `ceil(n_floats / ALIGN_FLOATS) * ALIGN_FLOATS`.
     pub const fn round_up(n_floats: usize) -> usize {
         n_floats.next_multiple_of(Self::ALIGN_FLOATS)
     }
 
-    /// Allocates `len` usable floats starting on a 64-byte boundary.
-    pub fn new(len: usize) -> Self {
-        let buf = vec![0.0f32; len + Self::ALIGN_FLOATS - 1];
-
-        // leading padding so the exposed span starts on a cacheline boundary
-        let start = buf.as_ptr().align_offset(Self::CACHELINE_BYTES);
-        Self { buf, start, len }
-    }
-
-    /// The usable, aligned span; all carving starts here.
+    /// Borrows the aligned floats mutably; all carving starts here.
     pub fn floats_mut(&mut self) -> &mut [f32] {
         &mut self.buf[self.start..self.start + self.len]
     }
 
+    /// Borrows the aligned floats.
     pub fn floats(&self) -> &[f32] {
         &self.buf[self.start..self.start + self.len]
     }
 }
 
-/// Debug-build write-before-read tripwire: fills a scratch region with NaN so
-/// a read of stale data poisons everything downstream.
-///
-/// This must be a no-op in release builds
+/// Poisons a scratch region with NaN in debug builds so stale reads propagate.
 pub fn poison(region: &mut [f32]) {
     if cfg!(debug_assertions) {
         region.fill(f32::NAN);
@@ -87,13 +77,13 @@ mod tests {
         let mut region = vec![1.0f32; 8];
         poison(&mut region);
         if cfg!(debug_assertions) {
-            let is_all_nan = region.iter().all(|v| v.is_nan());
+            let is_all_nan = region.iter().all(|float| float.is_nan());
             assert!(
                 is_all_nan,
                 "debug builds must fill a poisoned region with NaN"
             );
         } else {
-            let is_untouched = region.iter().all(|&v| v == 1.0);
+            let is_untouched = region.iter().all(|&float| float == 1.0);
             assert!(
                 is_untouched,
                 "release builds must leave a poisoned region untouched"

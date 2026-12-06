@@ -1,9 +1,6 @@
 use crate::tensor::ops::mul_add::MulAdd;
 
-/// Plain mul-then-add: two IEEE operations, two roundings, compiling to a
-/// `fmul.4s` + `fadd.4s` pair per accumulator vector. The accumulator
-/// dependency chain runs through the `fadd` only, so latency to hide is
-/// the add's, not the FMA's.
+/// Computes `x * y + acc` unfused: two roundings, a `fmul.4s` + `fadd.4s` pair per vector.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Unfused;
 

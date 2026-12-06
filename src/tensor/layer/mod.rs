@@ -1,6 +1,4 @@
-//! Neural-network layers, one per file: `layernorm` (ggml's `ggml_norm` plus
-//! weight-scale and bias-shift) and `get_rows` (the embedding lookup, also
-//! used to select output positions), each a free function over views.
+//! Provides parametrized layers over views: `norm` and `get_rows`.
 
 mod get_rows;
 mod norm;

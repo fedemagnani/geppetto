@@ -5,8 +5,7 @@ use crate::gpt2::{Gpt2Model, ModelError};
 
 #[test]
 fn forwarding_over_a_cached_prefix_matches_a_fresh_full_forward() {
-    // chunk 1 is decoding, larger chunks are a prefill on top of n_past; the
-    // fresh pass over the prefix cannot see later tokens, so this also checks causality
+    // chunk 1 decodes, larger chunks prefill on top of n_past; fresh prefix passes also check causality
     let model = load_tiny_model(true);
     let tokens = [7, 2, 10, 0, 5, 3];
     for chunk_len in [1, 2, 4] {
@@ -47,8 +46,10 @@ fn clear_resets_the_state_for_reuse() {
 #[test]
 fn tied_output_matches_explicit_output_weight() {
     let tokens = [1, 5, 2, 8];
-    let tied_logits = logits_of_a_fresh_full_forward(&load_tiny_model(false), &tokens);
-    let explicit_logits = logits_of_a_fresh_full_forward(&load_tiny_model(true), &tokens);
+    let tied_model = load_tiny_model(false);
+    let explicit_model = load_tiny_model(true);
+    let tied_logits = logits_of_a_fresh_full_forward(&tied_model, &tokens);
+    let explicit_logits = logits_of_a_fresh_full_forward(&explicit_model, &tokens);
     assert_eq!(
         tied_logits, explicit_logits,
         "a missing output.weight must fall back to token_embd"
@@ -57,8 +58,10 @@ fn tied_output_matches_explicit_output_weight() {
 
 #[test]
 fn missing_tensor_is_a_typed_error() {
-    let data = TinyModelData::generate(TinyConfig::small(), 0xC0FFEE).without_blocks();
-    let file = GgufFile::from_bytes(data.to_gguf(false)).unwrap();
+    let config = TinyConfig::small();
+    let data = TinyModelData::generate(config, 0xC0FFEE).without_blocks();
+    let bytes = data.to_gguf(false);
+    let file = GgufFile::from_bytes(bytes).unwrap();
     let Err(error) = Gpt2Model::from_gguf(&file) else {
         panic!("a file without blocks must not load");
     };

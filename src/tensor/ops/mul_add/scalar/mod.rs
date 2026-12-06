@@ -1,5 +1,4 @@
-//! The scalar [`MulAdd`](super::MulAdd) strategies, one per file: the
-//! entire experiment is whether the multiply and the add fuse.
+//! Provides the scalar [`MulAdd`](super::MulAdd) strategies: fused and unfused.
 
 mod fma;
 mod unfused;

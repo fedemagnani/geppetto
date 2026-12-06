@@ -8,12 +8,13 @@ fn causal_bound_never_reads_past_the_prefix_and_overwrites_stale_output() {
     let v = [1.0, 2.0, 10.0, 20.0, 100.0, 200.0];
     let mut stale_out = vec![nan, 7.0, nan, 7.0, nan, 7.0];
     let n_past = 0;
-    matmul_nn_causal(
-        TensorView::contiguous(&probs_with_nan_past_the_causal_bound, Shape::new(3, 3)),
-        TensorView::contiguous(&v, Shape::new(3, 2)),
-        TensorViewMut::contiguous(&mut stale_out, Shape::new(3, 2)),
-        n_past,
-    );
+    let probs_shape = Shape::new(3, 3);
+    let v_shape = Shape::new(3, 2);
+    let out_shape = Shape::new(3, 2);
+    let probs_view = TensorView::contiguous(&probs_with_nan_past_the_causal_bound, probs_shape);
+    let v_view = TensorView::contiguous(&v, v_shape);
+    let out_view = TensorViewMut::contiguous(&mut stale_out, out_shape);
+    matmul_nn_causal(probs_view, v_view, out_view, n_past);
     let expected = [
         2.0, 4.0, // 2 * v0
         31.0, 62.0, // 1 * v0 + 3 * v1
@@ -29,8 +30,8 @@ fn causal_bound_never_reads_past_the_prefix_and_overwrites_stale_output() {
 fn matmul_nn_agrees_with_matmul_nt_on_the_transposed_operand() {
     let (m, k, n) = (3, 4, 2);
     let mut rng = Rng::new(0xD07);
-    let probs = rng.vec(m * k, 1.0);
-    let v = rng.vec(k * n, 2.0);
+    let probs = rng.uniform_vec(m * k, 1.0);
+    let v = rng.uniform_vec(k * n, 2.0);
 
     let mut v_transposed = vec![0.0f32; n * k];
     for r in 0..k {
@@ -42,12 +43,13 @@ fn matmul_nn_agrees_with_matmul_nt_on_the_transposed_operand() {
 
     let mut out = vec![0.0f32; m * n];
     let n_past_covering_all_of_k = k;
-    matmul_nn_causal(
-        TensorView::contiguous(&probs, Shape::new(m, k)),
-        TensorView::contiguous(&v, Shape::new(k, n)),
-        TensorViewMut::contiguous(&mut out, Shape::new(m, n)),
-        n_past_covering_all_of_k,
-    );
+    let probs_shape = Shape::new(m, k);
+    let v_shape = Shape::new(k, n);
+    let out_shape = Shape::new(m, n);
+    let probs_view = TensorView::contiguous(&probs, probs_shape);
+    let v_view = TensorView::contiguous(&v, v_shape);
+    let out_view = TensorViewMut::contiguous(&mut out, out_shape);
+    matmul_nn_causal(probs_view, v_view, out_view, n_past_covering_all_of_k);
     assert_close(
         &out,
         &expected,

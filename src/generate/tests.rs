@@ -8,7 +8,8 @@ fn the_first_token_is_sampled_from_the_last_prompt_position() {
     let model = load_tiny_model(true);
     let prompt = [3, 1, 4];
 
-    let mut generator = Generator::new(&model, Greedy, config(1, None), &prompt).unwrap();
+    let config = generation_config(1, None);
+    let mut generator = Generator::new(&model, Greedy, config, &prompt).unwrap();
     let generated_token = generator.next_token().unwrap();
 
     let mut state = model.new_state();
@@ -25,8 +26,8 @@ fn the_first_token_is_sampled_from_the_last_prompt_position() {
 fn generates_exactly_max_new_tokens() {
     let model = load_tiny_model(true);
     for max_new_tokens in [0, 1, 5] {
-        let mut generator =
-            Generator::new(&model, Greedy, config(max_new_tokens, None), &[1, 2, 3]).unwrap();
+        let config = generation_config(max_new_tokens, None);
+        let mut generator = Generator::new(&model, Greedy, config, &[1, 2, 3]).unwrap();
         let tokens = generator.generate_all().unwrap();
         assert_eq!(
             tokens.len(),
@@ -45,10 +46,12 @@ fn generates_exactly_max_new_tokens() {
 fn sampling_the_eos_token_stops_generation() {
     let model = load_tiny_model(true);
     // whatever greedy picks first becomes the stop token
-    let mut probe = Generator::new(&model, Greedy, config(1, None), &[1]).unwrap();
+    let probe_config = generation_config(1, None);
+    let mut probe = Generator::new(&model, Greedy, probe_config, &[1]).unwrap();
     let first_token = probe.next_token().unwrap();
 
-    let mut generator = Generator::new(&model, Greedy, config(16, first_token), &[1]).unwrap();
+    let eos_config = generation_config(16, first_token);
+    let mut generator = Generator::new(&model, Greedy, eos_config, &[1]).unwrap();
     let tokens = generator.generate_all().unwrap();
 
     assert!(
@@ -61,7 +64,7 @@ fn sampling_the_eos_token_stops_generation() {
         "a run ended by eos must say so"
     );
     assert_eq!(
-        generator.generated(),
+        generator.n_generated(),
         1,
         "eos must count against max_new_tokens as a sampled token"
     );
@@ -71,9 +74,12 @@ fn sampling_the_eos_token_stops_generation() {
 fn generation_stops_when_the_context_fills_up() {
     let model = load_tiny_model(true);
     let n_ctx = model.hparams().n_ctx;
-    let prompt: Vec<TokenId> = (0..n_ctx as TokenId - 2).map(|t| t % 11).collect();
+    let prompt: Vec<TokenId> = (0..n_ctx as TokenId - 2)
+        .map(|position| position % 11)
+        .collect();
 
-    let mut generator = Generator::new(&model, Greedy, config(100, None), &prompt).unwrap();
+    let config = generation_config(100, None);
+    let mut generator = Generator::new(&model, Greedy, config, &prompt).unwrap();
     let tokens = generator.generate_all().unwrap();
 
     assert_eq!(
@@ -96,7 +102,8 @@ fn generation_stops_when_the_context_fills_up() {
 #[test]
 fn prompts_that_cannot_be_forwarded_are_rejected() {
     let model = load_tiny_model(true);
-    let empty_prompt_result = Generator::new(&model, Greedy, config(1, None), &[]);
+    let config = generation_config(1, None);
+    let empty_prompt_result = Generator::new(&model, Greedy, config, &[]);
     assert!(
         matches!(empty_prompt_result, Err(GenerateError::EmptyPrompt)),
         "an empty prompt has no last position to sample from"
@@ -104,7 +111,7 @@ fn prompts_that_cannot_be_forwarded_are_rejected() {
 
     let n_ctx = model.hparams().n_ctx;
     let overlong_prompt = vec![1; n_ctx + 1];
-    let overlong_prompt_result = Generator::new(&model, Greedy, config(1, None), &overlong_prompt);
+    let overlong_prompt_result = Generator::new(&model, Greedy, config, &overlong_prompt);
     assert!(
         matches!(
             overlong_prompt_result,
@@ -114,7 +121,7 @@ fn prompts_that_cannot_be_forwarded_are_rejected() {
     );
 }
 
-fn config(max_new_tokens: usize, eos: Option<TokenId>) -> GenerationConfig {
+fn generation_config(max_new_tokens: usize, eos: Option<TokenId>) -> GenerationConfig {
     GenerationConfig {
         max_new_tokens,
         eos,

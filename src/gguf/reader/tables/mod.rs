@@ -1,5 +1,4 @@
-//! The two lookup tables of a GGUF file, both backed by the generic
-//! insertion-ordered [`table::Table`].
+//! Groups the two lookup tables of a GGUF file, both backed by [`Table`].
 
 mod metadata_table;
 mod table;

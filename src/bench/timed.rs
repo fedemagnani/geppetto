@@ -1,20 +1,10 @@
-//! The timing primitive every bench measurement goes through.
+//! Time every bench measurement through one primitive.
 
 use std::time::{Duration, Instant};
 
 use crate::bench::{SampleBudget, Samples};
 
-/// A closure captured once, measured on demand: [`measure`] runs it and
-/// returns how long it took. The one place bench code touches a clock --
-/// calibration ([`SampleBudget`]) and sampling loops share an instance, so
-/// a bench author never hand-rolls `Instant` pairs or forgets which side of
-/// the call to read the clock on.
-///
-/// Setup that should not be timed (buffer allocation, weight packing)
-/// belongs outside the closure, in whatever constructed it.
-///
-/// [`measure`]: TimedCall::measure
-/// [`SampleBudget`]: crate::bench::SampleBudget
+/// Measure a timed call on demand, the one place bench code reads a clock.
 pub struct TimedCall<F: FnMut()> {
     call: F,
 }
@@ -24,14 +14,14 @@ impl<F: FnMut()> TimedCall<F> {
         TimedCall { call }
     }
 
-    /// Runs the call once and returns its wall-clock duration.
+    /// Measure the wall-clock duration of one call.
     pub fn measure(&mut self) -> Duration {
-        let start = Instant::now();
+        let started = Instant::now();
         (self.call)();
-        start.elapsed()
+        started.elapsed()
     }
 
-    /// Samples the call as often as `budget` allows; the calibration run doubles as the warmup.
+    /// Sample the call as often as `budget` allows, the calibration run doubling as warmup.
     pub fn sample(&mut self, budget: SampleBudget) -> Samples {
         let calibration_duration = self.measure();
         let num_iterations = budget.num_iterations(calibration_duration);

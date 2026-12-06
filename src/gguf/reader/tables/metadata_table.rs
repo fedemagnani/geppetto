@@ -1,18 +1,17 @@
 use super::table::{DuplicateKey, Table};
 use crate::gguf::{ArrayValue, GgufError, Value};
 
-/// The metadata key-value store of a GGUF file. Wraps [`Table`], mapping
-/// duplicate keys to [`GgufError::DuplicateKey`].
+/// Stores GGUF metadata in a [`Table`], mapping duplicate keys to [`GgufError::DuplicateKey`].
 #[derive(Debug, Default)]
 pub struct MetadataTable(Table<Value>);
 
 impl MetadataTable {
-    /// Key that overrides the data-section alignment.
+    /// Names the metadata key that overrides the data-section alignment.
     pub const ALIGNMENT_KEY: &'static str = "general.alignment";
     pub const DEFAULT_ALIGNMENT: u64 = 32;
 
-    pub fn with_capacity(n: usize) -> MetadataTable {
-        MetadataTable(Table::with_capacity(n))
+    pub fn with_capacity(capacity: usize) -> MetadataTable {
+        MetadataTable(Table::with_capacity(capacity))
     }
 
     pub fn insert(&mut self, key: String, value: Value) -> Result<(), GgufError> {
@@ -21,25 +20,7 @@ impl MetadataTable {
             .map_err(|DuplicateKey(key)| GgufError::DuplicateKey(key))
     }
 
-    pub fn get(&self, key: &str) -> Option<&Value> {
-        self.0.get(key)
-    }
-
-    /// Entries in file order.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.0.iter()
-    }
-
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The data-section alignment: `general.alignment` when present (must be
-    /// a u32 power of two), [`Metadata::DEFAULT_ALIGNMENT`] otherwise.
+    /// Reads the data-section alignment from a power-of-two u32 `general.alignment`, else [`Self::DEFAULT_ALIGNMENT`].
     pub fn alignment(&self) -> Result<u64, GgufError> {
         let Some(value) = self.get(Self::ALIGNMENT_KEY) else {
             return Ok(Self::DEFAULT_ALIGNMENT);
@@ -52,14 +33,13 @@ impl MetadataTable {
             });
         };
         let alignment = u64::from(alignment);
-        if !alignment.is_power_of_two() {
+        let is_invalid_alignment = !alignment.is_power_of_two();
+        if is_invalid_alignment {
             return Err(GgufError::InvalidAlignment(alignment));
         }
         Ok(alignment)
     }
 
-    // typed getters, mirroring `llama_model_loader::get_key`; unsigned
-    // integer getters widen losslessly
     pub fn get_u32(&self, key: &str) -> Result<u32, GgufError> {
         self.get_typed(key, "u32", Value::as_u32)
     }
@@ -100,37 +80,52 @@ impl MetadataTable {
         self.get_arr_typed(key, "f32 array", ArrayValue::as_f32_slice)
     }
 
-    /// Shared body of the typed getters: key lookup, then conversion, with a
-    /// typed error for each failure.
+    /// Gets a key's value converted to `T`, with a typed error for each failure.
     fn get_typed<'a, T>(
         &'a self,
         key: &str,
         expected: &'static str,
-        as_fn: impl Fn(&'a Value) -> Option<T>,
+        convert_value: impl Fn(&'a Value) -> Option<T>,
     ) -> Result<T, GgufError> {
         let value = self
             .get(key)
             .ok_or_else(|| GgufError::KeyNotFound(key.into()))?;
-        as_fn(value).ok_or_else(|| GgufError::TypeMismatch {
+        convert_value(value).ok_or_else(|| GgufError::TypeMismatch {
             key: key.into(),
             expected,
             found: value.value_type(),
         })
     }
 
-    /// Like [`Self::get_typed`], for elements of array values; mismatches
-    /// report the array's element type.
+    /// Gets a key's array value converted to `T`, reporting the element type on mismatch.
     fn get_arr_typed<'a, T>(
         &'a self,
         key: &str,
         expected: &'static str,
-        as_fn: impl Fn(&'a ArrayValue) -> Option<T>,
+        convert_array: impl Fn(&'a ArrayValue) -> Option<T>,
     ) -> Result<T, GgufError> {
-        let arr = self.get_typed(key, "array", Value::as_array)?;
-        as_fn(arr).ok_or_else(|| GgufError::TypeMismatch {
+        let array = self.get_typed(key, "array", Value::as_array)?;
+        convert_array(array).ok_or_else(|| GgufError::TypeMismatch {
             key: key.into(),
             expected,
-            found: arr.elem_type(),
+            found: array.elem_type(),
         })
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.0.get(key)
+    }
+
+    /// Iterates entries in file order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.0.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }

@@ -1,9 +1,6 @@
 use crate::tensor::TensorViewMut;
 
-/// Per-row softmax over the causal prefix, in place: row `i` is normalized
-/// over its first `n_past + i + 1` columns (clamped to the row width); the
-/// columns beyond the bound are never read and never written. The bound is
-/// the causal mask -- no additive `-inf` mask tensor is needed.
+/// Applies softmax in place over each row `i`'s causal prefix of `n_past + i + 1` columns, never touching the rest.
 #[hotpath::measure]
 pub fn softmax_causal(mut x: TensorViewMut, n_past: usize) {
     let cols = x.cols();
@@ -11,9 +8,10 @@ pub fn softmax_causal(mut x: TensorViewMut, n_past: usize) {
         let bound = (n_past + i + 1).min(cols);
         let full_row = x.row_mut(i);
         let row = &mut full_row[..bound];
+        // softmax(x)_j = exp(x_j - max) / sum_l exp(x_l - max)
         let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        // an all -inf row would divide by zero; guard it
-        if max == f32::NEG_INFINITY {
+        let is_all_neg_infinity = max == f32::NEG_INFINITY;
+        if is_all_neg_infinity {
             row.fill(0.0);
             continue;
         }
@@ -38,10 +36,9 @@ mod tests {
         let sentinel = 123.0;
         let scores = [0.3, -1.2, sentinel, sentinel, 0.7, 0.1, -0.4, sentinel];
         let mut got = scores.to_vec();
-        softmax_causal(
-            TensorViewMut::contiguous(&mut got, Shape::new(2, 4)),
-            n_past,
-        );
+        let shape = Shape::new(2, 4);
+        let got_view = TensorViewMut::contiguous(&mut got, shape);
+        softmax_causal(got_view, n_past);
 
         for (i, (got_row, score_row)) in got.chunks(4).zip(scores.chunks(4)).enumerate() {
             let bound = n_past + i + 1;
@@ -84,15 +81,13 @@ mod tests {
         }
     }
 
-    /// Full-width softmax of one row, through the driver.
+    /// Computes the full-width softmax of one row through the driver.
     fn softmax_row(row: &[f32]) -> Vec<f32> {
         let mut out = row.to_vec();
         let shape = Shape::new(1, row.len());
         let n_past_covering_the_row = row.len();
-        softmax_causal(
-            TensorViewMut::contiguous(&mut out, shape),
-            n_past_covering_the_row,
-        );
+        let out_view = TensorViewMut::contiguous(&mut out, shape);
+        softmax_causal(out_view, n_past_covering_the_row);
         out
     }
 }

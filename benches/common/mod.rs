@@ -1,89 +1,76 @@
-//! The kernel-agnostic half of a microkernel bench target: the result
-//! collector with its CLI table, the per-kernel progress bar and the
-//! type-name shortener. Each bench includes this via `#[path]` and keeps
-//! for itself what a cell measures -- its workload and the driver loop
-//! that knows how to construct one.
+//! Provides the kernel-agnostic bench pieces: result collector, progress bar and type-name shortener.
 
 use geppetto::bench::Samples;
 use indicatif::{ProgressBar, ProgressStyle};
 
-/// Accumulates one [`SummaryStats`] row per kernel x workload cell, then
-/// renders them as a table. It never runs anything: the owning bench
-/// samples a cell and hands the result to [`record`](Collector::record).
+/// Collects one [`SummaryStats`] row per kernel x workload cell, to print them as one table.
 #[derive(Default)]
 pub struct Collector {
     rows: Vec<SummaryStats>,
 }
 
 impl Collector {
-    /// Adds one cell: `workload` labels the row, `flops` is the floating
-    /// point work of one timed call at that cell.
+    /// Records one cell: `workload` labels the row, `flops` is the work of one timed call.
     pub fn record(&mut self, kernel: &str, workload: String, flops: f64, samples: &Samples) {
-        let row = SummaryStats::new(kernel.to_string(), workload, flops, samples);
+        let kernel_name = kernel.to_string();
+        let row = SummaryStats::new(kernel_name, workload, flops, samples);
         self.rows.push(row);
     }
 
-    pub fn display(&self) {
+    /// Prints every recorded row as a table on stdout.
+    pub fn print_table(&self) {
         println!(
             "{:<43} {:>27} {:>12} {:>12} {:>8} {:>9}",
             "kernel", "workload", "p50", "p95", "spread", "GFLOP/s"
         );
         for row in &self.rows {
+            let p50 = format_seconds(row.p50);
+            let p95 = format_seconds(row.p95);
+            let spread_percent = row.spread * 100.0;
             println!(
                 "{:<43} {:>27} {:>12} {:>12} {:>7.1}% {:>9.2}",
-                row.kernel,
-                row.workload,
-                format_seconds(row.p50),
-                format_seconds(row.p95),
-                row.spread * 100.0,
-                row.gflops,
+                row.kernel, row.workload, p50, p95, spread_percent, row.gflops,
             );
         }
     }
 }
 
-/// Drops every module path from a `type_name`, including inside generic
-/// arguments: `a::b::AutoVecDotProduct<a::b::Unfused, 8>` becomes
-/// `AutoVecDotProduct<Unfused, 8>` -- what the source spells.
+/// Shortens a `type_name` by dropping every module path, generic arguments included.
 pub fn short_type_name(full: &str) -> String {
-    let mut out = String::new();
+    let mut short = String::new();
     let mut segment = String::new();
-    for c in full.chars() {
-        if c.is_alphanumeric() || c == '_' {
-            segment.push(c);
-        } else if c == ':' {
+    for character in full.chars() {
+        let is_identifier_character = character.is_alphanumeric() || character == '_';
+        if is_identifier_character {
+            segment.push(character);
+        } else if character == ':' {
             segment.clear();
         } else {
-            out.push_str(&segment);
+            short.push_str(&segment);
             segment.clear();
-            out.push(c);
+            short.push(character);
         }
     }
-    out.push_str(&segment);
-    out
+    short.push_str(&segment);
+    short
 }
 
-/// A per-kernel bar: spinner, kernel name as bold prefix, elapsed time,
-/// the in-flight workload as the dimmed message, one tick per cell.
-///
-/// The bar lives on stderr and clears on finish; the steady tick that
-/// animates the spinner redraws from its own thread every 200ms, a
-/// ~microsecond stderr write the median/MAD statistics absorb without a
-/// trace.
+/// Builds a per-kernel progress bar on stderr, ticking once per cell and clearing on finish.
 pub fn progress_bar(kernel: &str, cells: usize) -> ProgressBar {
     let template = "{spinner:.green} {prefix:43.bold.cyan} [{bar:30.cyan/blue}] {pos}/{len} {elapsed} {msg:.dim}";
     let style = ProgressStyle::with_template(template)
         .expect("static template is valid")
         .progress_chars("=> ");
+    let kernel_name = kernel.to_string();
     let bar = ProgressBar::new(cells as u64)
         .with_style(style)
-        .with_prefix(kernel.to_string());
-    bar.enable_steady_tick(std::time::Duration::from_millis(200));
+        .with_prefix(kernel_name);
+    let spinner_tick_interval = std::time::Duration::from_millis(200);
+    bar.enable_steady_tick(spinner_tick_interval);
     bar
 }
 
-/// One kernel x workload cell condensed from its [`Samples`], plus the
-/// identity of what was measured.
+/// Summarizes one kernel x workload cell's [`Samples`] into the stats the table prints.
 struct SummaryStats {
     kernel: String,
     workload: String,
@@ -96,12 +83,14 @@ struct SummaryStats {
 impl SummaryStats {
     fn new(kernel: String, workload: String, flops: f64, samples: &Samples) -> SummaryStats {
         let p50 = samples.median();
+        let p95 = samples.percentile(0.95);
+        let spread = samples.relative_spread();
         SummaryStats {
             kernel,
             workload,
             p50,
-            p95: samples.percentile(0.95),
-            spread: samples.relative_spread(),
+            p95,
+            spread,
             gflops: flops / p50 / 1e9,
         }
     }

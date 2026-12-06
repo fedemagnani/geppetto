@@ -1,10 +1,11 @@
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use crate::bench::alloc;
 use crate::bench::{Environment, Samples, Scenario, ScenarioResult, peak_rss_bytes};
 
-/// A completed run: every scenario's samples plus the environment they were
-/// taken in.
+const STRING_WRITE_NEVER_FAILS: &str = "writing into a String never fails";
+
+/// Report a completed run: every scenario's samples plus the environment they were taken in.
 pub struct Report {
     pub environment: Environment,
     pub model: String,
@@ -20,212 +21,235 @@ impl Report {
         model_bytes: u64,
         results: Vec<ScenarioResult>,
     ) -> Report {
+        let peak_rss_bytes = peak_rss_bytes();
         Report {
             environment,
             model,
             model_bytes,
             results,
-            peak_rss_bytes: peak_rss_bytes(),
+            peak_rss_bytes,
         }
     }
 
     pub fn to_text(&self) -> String {
-        let mut out = String::new();
-        self.write_header(&mut out);
-        self.write_table(&mut out);
-        self.write_summary(&mut out);
-        out
+        let mut text = String::new();
+        self.write_header(&mut text)
+            .expect(STRING_WRITE_NEVER_FAILS);
+        self.write_table(&mut text).expect(STRING_WRITE_NEVER_FAILS);
+        self.write_summary(&mut text)
+            .expect(STRING_WRITE_NEVER_FAILS);
+        text
     }
 
-    fn write_header(&self, out: &mut String) {
+    fn write_header(&self, out: &mut String) -> fmt::Result {
         let env = &self.environment;
-        let _ = writeln!(out, "geppetto bench");
-        let _ = writeln!(out, "  model      {}", self.model);
-        let _ = writeln!(out, "  model size {:.1} MB", self.model_bytes as f64 / 1e6);
-        let _ = writeln!(out, "  commit     {}", env.commit);
-        let _ = writeln!(out, "  rustc      {}", env.rustc);
+        let model_megabytes = self.model_bytes as f64 / 1e6;
+        writeln!(out, "geppetto bench")?;
+        writeln!(out, "  model      {}", self.model)?;
+        writeln!(out, "  model size {model_megabytes:.1} MB")?;
+        writeln!(out, "  commit     {}", env.commit)?;
+        writeln!(out, "  rustc      {}", env.rustc)?;
         let profile = profile_name(env.is_release_build);
         let cores = or_unknown(env.cores);
-        let _ = writeln!(out, "  profile    {profile}");
-        let _ = writeln!(out, "  cores      {cores}");
+        writeln!(out, "  profile    {profile}")?;
+        writeln!(out, "  cores      {cores}")?;
 
         let instrumentation = if env.instrumentation.is_empty() {
             "none".to_string()
         } else {
             env.instrumentation.join(", ")
         };
-        let _ = writeln!(out, "  profiling  {instrumentation}");
+        writeln!(out, "  profiling  {instrumentation}")?;
 
-        if !env.timings_are_kpi_grade() {
-            let _ = writeln!(
+        let has_untrusted_timings = !env.timings_are_kpi_grade();
+        if has_untrusted_timings {
+            let reason = if env.is_release_build {
+                "Instrumentation perturbs what it measures. "
+            } else {
+                "This is a debug build. "
+            };
+            writeln!(
                 out,
                 "\n  WARNING: these timings are NOT KPI grade.\n  \
-                 {}Record KPIs from a --release build with no profiling features.",
-                if env.is_release_build {
-                    "Instrumentation perturbs what it measures. "
-                } else {
-                    "This is a debug build. "
-                }
-            );
+                 {reason}Record KPIs from a --release build with no profiling features."
+            )?;
         }
-        let _ = writeln!(out);
+        writeln!(out)
     }
 
-    fn write_table(&self, out: &mut String) {
-        let _ = writeln!(
+    fn write_table(&self, out: &mut String) -> fmt::Result {
+        writeln!(
             out,
             "{:<18} {:>7} {:>12} {:>12} {:>12} {:>8}",
             "scenario", "samples", "median", "p10", "p90", "spread"
-        );
-        let _ = writeln!(out, "{}", "-".repeat(74));
+        )?;
+        let separator = "-".repeat(74);
+        writeln!(out, "{separator}")?;
 
         for result in &self.results {
             let scenario = result.scenario;
+            let scenario_label = scenario.to_string();
             if scenario == Scenario::Load {
-                self.write_row(out, &scenario.to_string(), "s", &result.seconds());
+                let seconds = result.seconds();
+                self.write_row(out, &scenario_label, "s", &seconds)?;
                 continue;
             }
 
             let per_second = result.tokens_per_second();
-            self.write_row(out, &scenario.to_string(), "tok/s", &per_second);
-            self.write_row(out, "  latency", "ms/tok", &result.millis_per_token());
+            let millis_per_token = result.millis_per_token();
+            self.write_row(out, &scenario_label, "tok/s", &per_second)?;
+            self.write_row(out, "  latency", "ms/tok", &millis_per_token)?;
 
             if let Some(allocs_per_forward) = result.allocs_per_forward() {
-                self.write_row(out, "  allocs", "/fwd", &allocs_per_forward);
+                self.write_row(out, "  allocs", "/fwd", &allocs_per_forward)?;
             }
             if let Some(bytes_per_forward) = result.bytes_per_forward() {
-                self.write_row(out, "  alloc bytes", "B/fwd", &bytes_per_forward);
+                self.write_row(out, "  alloc bytes", "B/fwd", &bytes_per_forward)?;
             }
-            let peak_rss = megabytes_or_unknown(result.peak_rss_bytes());
-            let _ = writeln!(out, "{:<18} {:>7} {:>12}", "  peak RSS", "", peak_rss);
+            let scenario_peak_rss_bytes = result.peak_rss_bytes();
+            let peak_rss = megabytes_or_unknown(scenario_peak_rss_bytes);
+            writeln!(out, "{:<18} {:>7} {:>12}", "  peak RSS", "", peak_rss)?;
         }
-        let _ = writeln!(out);
+        writeln!(out)
     }
 
-    fn write_row(&self, out: &mut String, label: &str, unit: &str, samples: &Samples) {
-        let _ = writeln!(
+    fn write_row(
+        &self,
+        out: &mut String,
+        label: &str,
+        unit: &str,
+        samples: &Samples,
+    ) -> fmt::Result {
+        let n_samples = samples.len();
+        let median = samples.median();
+        let p10 = samples.percentile(0.10);
+        let p90 = samples.percentile(0.90);
+        let median_text = format_value(median, unit);
+        let p10_text = format_value(p10, unit);
+        let p90_text = format_value(p90, unit);
+        let spread_percent = samples.relative_spread() * 100.0;
+        writeln!(
             out,
-            "{:<18} {:>7} {:>12} {:>12} {:>12} {:>7.1}%",
-            label,
-            samples.len(),
-            format_value(samples.median(), unit),
-            format_value(samples.percentile(0.10), unit),
-            format_value(samples.percentile(0.90), unit),
-            samples.relative_spread() * 100.0,
-        );
+            "{label:<18} {n_samples:>7} {median_text:>12} {p10_text:>12} {p90_text:>12} {spread_percent:>7.1}%",
+        )
     }
 
-    fn write_summary(&self, out: &mut String) {
+    fn write_summary(&self, out: &mut String) -> fmt::Result {
         let peak_rss = megabytes_or_unknown(self.peak_rss_bytes);
-        let _ = writeln!(out, "peak RSS   {peak_rss} (whole process, all scenarios)");
+        writeln!(out, "peak RSS   {peak_rss} (whole process, all scenarios)")?;
         if let Some(peak_rss_bytes) = self.peak_rss_bytes
             && self.model_bytes > 0
         {
-            let _ = writeln!(
-                out,
-                "           {:.2}x the model file",
-                peak_rss_bytes as f64 / self.model_bytes as f64
-            );
+            let rss_to_model_ratio = peak_rss_bytes as f64 / self.model_bytes as f64;
+            writeln!(out, "           {rss_to_model_ratio:.2}x the model file")?;
         }
-        if !alloc::is_installed() {
-            let _ = writeln!(
+        let is_hotpath_owning_allocator = !alloc::is_installed();
+        if is_hotpath_owning_allocator {
+            writeln!(
                 out,
                 "\nallocation counts come from the hotpath table below \
                  (hotpath-alloc owns the global allocator)"
-            );
+            )?;
         }
+        Ok(())
     }
 
-    /// Machine-readable form, so journal entries are pasted rather than
-    /// transcribed. Hand-rolled rather than pulling in serde for one struct.
+    /// Render the report as hand-rolled JSON, so journal entries are pasted rather than transcribed.
     pub fn to_json(&self) -> String {
-        let mut out = String::new();
-        let _ = writeln!(out, "{{");
-        let _ = writeln!(out, "  \"model\": {},", quote(&self.model));
-        let _ = writeln!(out, "  \"model_bytes\": {},", self.model_bytes);
-        let _ = writeln!(out, "  \"commit\": {},", quote(&self.environment.commit));
-        let _ = writeln!(out, "  \"rustc\": {},", quote(&self.environment.rustc));
-        let profile = profile_name(self.environment.is_release_build);
-        let cores = or_null(self.environment.cores);
-        let _ = writeln!(out, "  \"profile\": {},", quote(profile));
-        let _ = writeln!(out, "  \"cores\": {cores},");
-        let _ = writeln!(
-            out,
-            "  \"instrumentation\": [{}],",
-            self.environment
-                .instrumentation
-                .iter()
-                .map(|s| quote(s))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        let _ = writeln!(
-            out,
-            "  \"kpi_grade\": {},",
-            self.environment.timings_are_kpi_grade()
-        );
-        let peak_rss_bytes = or_null(self.peak_rss_bytes);
-        let _ = writeln!(out, "  \"peak_rss_bytes\": {peak_rss_bytes},");
-        let _ = writeln!(out, "  \"scenarios\": [");
+        let mut json = String::new();
+        self.write_json(&mut json).expect(STRING_WRITE_NEVER_FAILS);
+        json
+    }
 
-        let rows: Vec<String> = self.results.iter().map(scenario_json).collect();
-        let _ = writeln!(out, "{}", rows.join(",\n"));
-        let _ = writeln!(out, "  ]");
-        let _ = writeln!(out, "}}");
-        out
+    fn write_json(&self, out: &mut String) -> fmt::Result {
+        let env = &self.environment;
+        let model = json_string_literal(&self.model);
+        let commit = json_string_literal(&env.commit);
+        let rustc = json_string_literal(&env.rustc);
+        let profile_name = profile_name(env.is_release_build);
+        let profile = json_string_literal(profile_name);
+        let cores = or_null(env.cores);
+        let quoted_features: Vec<String> = env
+            .instrumentation
+            .iter()
+            .map(|feature| json_string_literal(feature))
+            .collect();
+        let instrumentation = quoted_features.join(", ");
+        let kpi_grade = env.timings_are_kpi_grade();
+        let peak_rss_bytes = or_null(self.peak_rss_bytes);
+        writeln!(out, "{{")?;
+        writeln!(out, "  \"model\": {model},")?;
+        writeln!(out, "  \"model_bytes\": {},", self.model_bytes)?;
+        writeln!(out, "  \"commit\": {commit},")?;
+        writeln!(out, "  \"rustc\": {rustc},")?;
+        writeln!(out, "  \"profile\": {profile},")?;
+        writeln!(out, "  \"cores\": {cores},")?;
+        writeln!(out, "  \"instrumentation\": [{instrumentation}],")?;
+        writeln!(out, "  \"kpi_grade\": {kpi_grade},")?;
+        writeln!(out, "  \"peak_rss_bytes\": {peak_rss_bytes},")?;
+        writeln!(out, "  \"scenarios\": [")?;
+
+        for (index, result) in self.results.iter().enumerate() {
+            let is_later_row = index > 0;
+            if is_later_row {
+                out.write_str(",\n")?;
+            }
+            write_scenario_json(out, result)?;
+        }
+        writeln!(out)?;
+        writeln!(out, "  ]")?;
+        writeln!(out, "}}")
     }
 }
 
-fn scenario_json(result: &ScenarioResult) -> String {
-    let mut out = String::new();
+fn write_scenario_json(out: &mut String, result: &ScenarioResult) -> fmt::Result {
+    let scenario = result.scenario;
     let seconds = result.seconds();
-    let _ = write!(out, "    {{");
-    let _ = write!(out, "\"name\": {}, ", quote(&result.scenario.to_string()));
-    let _ = write!(out, "\"kind\": {}, ", quote(result.scenario.key()));
-    let _ = write!(out, "\"cache_depth\": {}, ", result.scenario.cache_depth());
-    let _ = write!(out, "\"samples\": {}, ", result.samples());
-    let _ = write!(out, "\"seconds_median\": {:.6}, ", seconds.median());
+    let scenario_label = scenario.to_string();
+    let name = json_string_literal(&scenario_label);
+    let kind = json_string_literal(scenario.key());
+    let cache_depth = scenario.cache_depth();
+    let n_samples = result.samples();
+    let seconds_median = seconds.median();
+    write!(out, "    {{")?;
+    write!(out, "\"name\": {name}, ")?;
+    write!(out, "\"kind\": {kind}, ")?;
+    write!(out, "\"cache_depth\": {cache_depth}, ")?;
+    write!(out, "\"samples\": {n_samples}, ")?;
+    write!(out, "\"seconds_median\": {seconds_median:.6}, ")?;
 
-    if result.scenario != Scenario::Load {
+    if scenario != Scenario::Load {
         let per_second = result.tokens_per_second();
-        let _ = write!(out, "\"tok_per_s_median\": {:.4}, ", per_second.median());
-        let _ = write!(
+        let per_second_median = per_second.median();
+        let per_second_p10 = per_second.percentile(0.10);
+        let per_second_p90 = per_second.percentile(0.90);
+        let millis_per_token = result.millis_per_token();
+        let millis_per_token_median = millis_per_token.median();
+        write!(out, "\"tok_per_s_median\": {per_second_median:.4}, ")?;
+        write!(out, "\"tok_per_s_p10\": {per_second_p10:.4}, ")?;
+        write!(out, "\"tok_per_s_p90\": {per_second_p90:.4}, ")?;
+        write!(
             out,
-            "\"tok_per_s_p10\": {:.4}, ",
-            per_second.percentile(0.10)
-        );
-        let _ = write!(
-            out,
-            "\"tok_per_s_p90\": {:.4}, ",
-            per_second.percentile(0.90)
-        );
-        let _ = write!(
-            out,
-            "\"ms_per_token_median\": {:.4}, ",
-            result.millis_per_token().median()
-        );
+            "\"ms_per_token_median\": {millis_per_token_median:.4}, "
+        )?;
         if let Some(allocs_per_forward) = result.allocs_per_forward() {
             let median = allocs_per_forward.median();
-            let _ = write!(out, "\"allocs_per_forward_median\": {median:.1}, ");
+            write!(out, "\"allocs_per_forward_median\": {median:.1}, ")?;
         }
         if let Some(bytes_per_forward) = result.bytes_per_forward() {
             let median = bytes_per_forward.median();
-            let _ = write!(out, "\"alloc_bytes_per_forward_median\": {median:.0}, ");
+            write!(out, "\"alloc_bytes_per_forward_median\": {median:.0}, ")?;
         }
-        let peak_rss_bytes = or_null(result.peak_rss_bytes());
-        let _ = write!(out, "\"peak_rss_bytes\": {peak_rss_bytes}, ");
+        let scenario_peak_rss_bytes = result.peak_rss_bytes();
+        let peak_rss_bytes = or_null(scenario_peak_rss_bytes);
+        write!(out, "\"peak_rss_bytes\": {peak_rss_bytes}, ")?;
     }
-    let _ = write!(
-        out,
-        "\"relative_spread\": {:.4}}}",
-        seconds.relative_spread()
-    );
-    out
+    let relative_spread = seconds.relative_spread();
+    write!(out, "\"relative_spread\": {relative_spread:.4}}}")
 }
 
-/// Minimal JSON string escaping: enough for paths, versions and scenario
-/// names, which is all this emits.
-fn quote(text: &str) -> String {
+/// Escape `text` into a minimal JSON string literal, enough for paths, versions and scenario names.
+fn json_string_literal(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {
@@ -234,10 +258,11 @@ fn quote(text: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+            control_char if (control_char as u32) < 0x20 => {
+                let escaped = format!("\\u{:04x}", control_char as u32);
+                out.push_str(&escaped);
             }
-            c => out.push(c),
+            other_char => out.push(other_char),
         }
     }
     out.push('"');
@@ -270,7 +295,7 @@ fn format_value(value: f64, unit: &str) -> String {
         "s" => format!("{value:.3} s"),
         "/fwd" => format!("{value:.0}"),
         "B/fwd" => format!("{:.1} KB", value / 1024.0),
-        _ => format!("{value:.3}"),
+        _unknown_unit => format!("{value:.3}"),
     }
 }
 
@@ -280,22 +305,31 @@ mod tests {
 
     #[test]
     fn a_debug_report_is_labelled_not_kpi_grade() {
-        let report = Report::new(debug_environment(), "none.gguf".into(), 0, Vec::new());
+        let environment = debug_environment();
+        let model = "none.gguf".to_string();
+        let no_results = Vec::new();
+        let report = Report::new(environment, model, 0, no_results);
         let text = report.to_text();
+        let has_warning_banner = text.contains("NOT KPI grade");
         assert!(
-            text.contains("NOT KPI grade"),
+            has_warning_banner,
             "a debug report must carry the warning banner so its numbers never reach the journal:\n{text}"
         );
     }
 
     #[test]
     fn json_output_is_well_formed_and_carries_provenance() {
-        let report = Report::new(debug_environment(), "model.gguf".into(), 1234, Vec::new());
+        let environment = debug_environment();
+        let model = "model.gguf".to_string();
+        let no_results = Vec::new();
+        let report = Report::new(environment, model, 1234, no_results);
         let json = report.to_json();
 
         let open_braces = json.matches('{').count();
         let close_braces = json.matches('}').count();
-        let is_object = json.starts_with('{') && json.trim_end().ends_with('}');
+        let starts_with_brace = json.starts_with('{');
+        let ends_with_brace = json.trim_end().ends_with('}');
+        let is_object = starts_with_brace && ends_with_brace;
         assert!(is_object, "json report must be one object:\n{json}");
         assert_eq!(
             open_braces, close_braces,
@@ -309,15 +343,16 @@ mod tests {
             "\"kpi_grade\": false",
             "\"peak_rss_bytes\"",
         ] {
+            let has_field = json.contains(field);
             assert!(
-                json.contains(field),
+                has_field,
                 "json report must carry provenance field {field}:\n{json}"
             );
         }
     }
 
     #[test]
-    fn quote_emits_valid_json_string_literals() {
+    fn json_string_literal_escapes_into_valid_json() {
         let cases = [
             ("plain", "\"plain\""),
             ("say \"hi\"", "\"say \\\"hi\\\"\""),
@@ -326,7 +361,7 @@ mod tests {
             ("\u{1}", "\"\\u0001\""),
         ];
         for (raw, expected) in cases {
-            let quoted = quote(raw);
+            let quoted = json_string_literal(raw);
             assert_eq!(
                 quoted, expected,
                 "{raw:?} must be escaped into a valid JSON string literal"

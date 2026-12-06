@@ -13,12 +13,7 @@ use self::token_id_to_bytes::TokenIdToBytes;
 use crate::gguf::GgufFile;
 use crate::tokenizer::{TokenId, TokenizerError};
 
-/// The GPT-2 vocab. Sources of truth: the token string <-> id table
-/// ([`TextTokenIdBmap`], strings in mapped space, e.g. " hello" as "Ġhello")
-/// and the byte <-> char alphabet ([`ByteCharBmap`]). The three derived tables
-/// are built from them at construction, which owns their validation: the BPE
-/// merge table, the encode-side byte -> id table, and the decode-side
-/// id -> bytes table, so both hot paths can never fail on the alphabet.
+/// Hold the GPT-2 vocab tables, built and validated once so encode/decode lookups never fail on the alphabet.
 pub struct Vocab {
     bpe_merge_table: BPEMergeTable,
     /// text <--> token_id
@@ -42,8 +37,7 @@ impl Vocab {
     pub const BOS_KEY: &'static str = "tokenizer.ggml.bos_token_id";
     pub const EOS_KEY: &'static str = "tokenizer.ggml.eos_token_id";
 
-    /// Pure assembly: each derived table is built from the sources of truth
-    /// by its own constructor, which owns the validation.
+    /// Build the vocab from `tokens` and `merges`, validating every derived table and `bos`/`eos`.
     pub fn new(
         tokens: Vec<String>,
         merges: &[String],
@@ -51,19 +45,16 @@ impl Vocab {
         eos: TokenId,
     ) -> Result<Vocab, TokenizerError> {
         let text_tokenid_bmap = TextTokenIdBmap::new(tokens)?;
-        // sources of truth for the derived tables; not stored past construction
         let byte_char_bmap = ByteCharBmap::new();
         let byte_to_tokenid = ByteToTokenId::new(&text_tokenid_bmap, &byte_char_bmap)?;
         let tokenid_to_bytes = TokenIdToBytes::new(&text_tokenid_bmap, &byte_char_bmap)?;
         let bpe_merge_table = BPEMergeTable::from_merges(merges, &text_tokenid_bmap)?;
 
-        // sanitize beginning and end of sequence
+        let n_tokens = text_tokenid_bmap.len();
         for id in [bos, eos] {
-            if id as usize >= text_tokenid_bmap.len() {
-                return Err(TokenizerError::IdOutOfRange {
-                    id,
-                    n_tokens: text_tokenid_bmap.len(),
-                });
+            let is_out_of_range = id as usize >= n_tokens;
+            if is_out_of_range {
+                return Err(TokenizerError::IdOutOfRange { id, n_tokens });
             }
         }
 
@@ -83,41 +74,38 @@ impl Vocab {
         if model != Self::MODEL_VALUE {
             return Err(TokenizerError::UnsupportedModel(model.into()));
         }
-        // absent `pre` is accepted (older files); a different one is not
-        if let Some(pre) = metadata.get(Self::PRE_KEY).and_then(|v| v.as_str())
+        let pretokenizer = metadata.get(Self::PRE_KEY).and_then(|value| value.as_str());
+        if let Some(pre) = pretokenizer
             && pre != Self::MODEL_VALUE_PRE
         {
             return Err(TokenizerError::UnsupportedPretokenizer(pre.into()));
         }
-        let tokens = metadata.get_arr_str(Self::TOKENS_KEY)?.to_vec();
+        let tokens = metadata.get_arr_str(Self::TOKENS_KEY)?;
+        let tokens = tokens.to_vec();
         let merges = metadata.get_arr_str(Self::MERGES_KEY)?;
         let bos = metadata.get_u32(Self::BOS_KEY)?;
         let eos = metadata.get_u32(Self::EOS_KEY)?;
         Self::new(tokens, merges, bos, eos)
     }
 
-    /// The mapped-space string of `id`.
-    pub fn id_to_text(&self, id: TokenId) -> Option<&str> {
-        self.text_tokenid_bmap.token(id)
-    }
-
-    /// The id of a byte's single-character token. Infallible: coverage of
-    /// all 256 bytes is checked at construction.
+    /// Map `byte` to the id of its single-character token, infallible by construction.
     pub const fn byte_to_id(&self, byte: u8) -> TokenId {
         self.byte_to_tokenid.get(byte)
     }
 
-    /// The raw bytes `id` stands for, or `None` if `id` is out of range.
-    /// The byte-map translation was validated at construction, so any
-    /// in-range id resolves.
+    /// Apply BPE merges in place on `symbols[tail_start..]`.
+    pub fn apply_bpe_merges(&self, symbols: &mut Vec<TokenId>, tail_start: usize) {
+        self.bpe_merge_table.apply_bpe(symbols, tail_start);
+    }
+
+    /// Map `id` to its raw bytes, `None` if out of range.
     pub fn id_to_bytes(&self, id: TokenId) -> Option<&[u8]> {
         self.tokenid_to_bytes.get(id)
     }
 
-    /// Runs BPE in place over the tail of `symbols` starting at `from`:
-    /// append one pre-token's byte-level ids, then merge just that region.
-    pub fn apply_bpe_merges(&self, symbols: &mut Vec<TokenId>, from: usize) {
-        self.bpe_merge_table.apply_bpe(symbols, from);
+    /// Map `id` to its mapped-space token text.
+    pub fn id_to_text(&self, id: TokenId) -> Option<&str> {
+        self.text_tokenid_bmap.token(id)
     }
 
     pub fn n_tokens(&self) -> usize {

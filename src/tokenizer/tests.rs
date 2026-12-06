@@ -6,18 +6,22 @@ use crate::tokenizer::vocab::ByteCharBmap;
 use crate::tokenizer::{Pretokenizer, Tokenizer};
 
 static TOKENIZER: LazyLock<Tokenizer> = LazyLock::new(|| {
-    let file = GgufFile::open(models_path("ggml-vocab-gpt-2.gguf")).expect("vocab fixture parses");
+    let vocab_path = models_path("ggml-vocab-gpt-2.gguf");
+    let file = GgufFile::open(vocab_path).expect("vocab fixture parses");
     Tokenizer::from_gguf(&file).expect("vocab fixture is a gpt2 vocab")
 });
 
 #[test]
 fn full_reference_suite_matches_the_cpp_tokenizer() {
-    let inp = std::fs::read_to_string(models_path("ggml-vocab-gpt-2.gguf.inp")).unwrap();
-    let out = std::fs::read_to_string(models_path("ggml-vocab-gpt-2.gguf.out")).unwrap();
+    let inp_path = models_path("ggml-vocab-gpt-2.gguf.inp");
+    let out_path = models_path("ggml-vocab-gpt-2.gguf.out");
+    let inp = std::fs::read_to_string(inp_path).unwrap();
+    let out = std::fs::read_to_string(out_path).unwrap();
 
     let cases: Vec<&str> = {
         let mut cases: Vec<&str> = inp.split("\n__ggml_vocab_test__\n").collect();
-        assert_eq!(cases.pop(), Some(""), ".inp must end with a case marker");
+        let trailing_case = cases.pop();
+        assert_eq!(trailing_case, Some(""), ".inp must end with a case marker");
         cases
     };
     let expected: Vec<Vec<u32>> = out
@@ -28,20 +32,21 @@ fn full_reference_suite_matches_the_cpp_tokenizer() {
                 .collect()
         })
         .collect();
+    let n_cases = cases.len();
+    let n_expected = expected.len();
     assert_eq!(
-        cases.len(),
-        expected.len(),
+        n_cases, n_expected,
         "every .inp case must have one .out line"
     );
     assert!(
-        cases.len() >= 40,
+        n_cases >= 40,
         "the reference suite must not be silently truncated"
     );
 
     for (text, ids) in cases.iter().zip(&expected) {
+        let encoded = TOKENIZER.encode(text).unwrap();
         assert_eq!(
-            &TOKENIZER.encode(text).unwrap(),
-            ids,
+            &encoded, ids,
             "encode({text:?}) must match the llama.cpp reference ids"
         );
     }
@@ -49,20 +54,21 @@ fn full_reference_suite_matches_the_cpp_tokenizer() {
 
 #[test]
 fn encode_decode_round_trips_arbitrary_text() {
-    let inp = std::fs::read_to_string(models_path("ggml-vocab-gpt-2.gguf.inp")).unwrap();
+    let inp_path = models_path("ggml-vocab-gpt-2.gguf.inp");
+    let inp = std::fs::read_to_string(inp_path).unwrap();
     let extra = [
         "no special handling of <|endoftext|> either",
         "mixed \u{0000} control \u{0007} bytes",
         "combining a\u{0301}ccents and ﬁ ligatures",
         "🇮🇹 flags and 🏳️‍🌈 zwj sequences",
     ];
-    for text in inp
-        .split("\n__ggml_vocab_test__\n")
-        .chain(extra.iter().copied())
-    {
+    let extra_texts = extra.iter().copied();
+    let texts = inp.split("\n__ggml_vocab_test__\n").chain(extra_texts);
+    for text in texts {
         let ids = TOKENIZER.encode(text).unwrap();
+        let decoded = TOKENIZER.decode(&ids).unwrap();
         assert_eq!(
-            TOKENIZER.decode(&ids).unwrap(),
+            decoded,
             text.as_bytes(),
             "decode(encode(text)) must return the text bytes, failed for {text:?}"
         );
@@ -91,9 +97,9 @@ fn into_variants_append_without_clearing() {
 fn every_vocab_token_decodes_to_bytes() {
     let n_tokens = TOKENIZER.vocab().n_tokens() as u32;
     for id in 0..n_tokens {
-        TOKENIZER
-            .decode(&[id])
-            .unwrap_or_else(|e| panic!("every vocab token must decode, token {id} failed: {e}"));
+        TOKENIZER.decode(&[id]).unwrap_or_else(|err| {
+            panic!("every vocab token must decode, token {id} failed: {err}")
+        });
     }
 }
 
@@ -117,9 +123,9 @@ fn pretokenizer_splits_match_gpt2_semantics() {
         (" (normal)", &[" (", "normal", ")"]),
     ];
     for (text, expected_pieces) in gpt2_splits {
+        let pieces = split(text);
         assert_eq!(
-            split(text),
-            *expected_pieces,
+            pieces, *expected_pieces,
             "{text:?} must split like GPT-2's pretokenizer regex"
         );
     }
@@ -136,15 +142,17 @@ fn pretokenizer_splits_match_gpt2_semantics() {
 fn byte_map_is_a_bijection() {
     let map = ByteCharBmap::new();
     let mut seen = std::collections::HashSet::new();
-    for b in 0..=255u8 {
-        let c = map.byte_to_char(b);
+    for byte in 0..=255u8 {
+        let mapped_char = map.byte_to_char(byte);
+        let is_first_seen = seen.insert(mapped_char);
         assert!(
-            seen.insert(c),
-            "byte map must be injective: {c:?} mapped twice"
+            is_first_seen,
+            "byte map must be injective: {mapped_char:?} mapped twice"
         );
+        let inverted = map.char_to_byte(mapped_char);
         assert_eq!(
-            map.char_to_byte(c),
-            Some(b),
+            inverted,
+            Some(byte),
             "char_to_byte must invert byte_to_char"
         );
     }
@@ -152,8 +160,9 @@ fn byte_map_is_a_bijection() {
 
 fn models_path(file: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+    let is_models_dir = path.is_dir();
     assert!(
-        path.is_dir(),
+        is_models_dir,
         "these tests need the llama.cpp models directory next to geppetto \
          (fixtures: ggml-vocab-gpt-2.gguf and its .inp/.out files)"
     );

@@ -1,10 +1,6 @@
 use crate::tensor::{TensorView, TensorViewMut};
 
-/// Row-normalizes `input` into `out`.
-///
-/// For each row `x`: `(x - mean) / sqrt(var + eps)`, then elementwise
-/// `* weight + bias`. `var` is the biased (population) variance. Never in
-/// place: callers need `input` (the residual stream) to survive.
+/// Applies layer norm to each `input` row into `out`: `(x - mean) / sqrt(var + eps) * weight + bias`, population var.
 #[hotpath::measure]
 pub fn norm(
     input: TensorView,
@@ -20,15 +16,21 @@ pub fn norm(
     assert_eq!(bias.cols(), cols, "layernorm: bias width mismatch");
     assert_eq!(out.shape(), input.shape(), "layernorm: out shape mismatch");
 
-    let (w, b) = (weight.row(0), bias.row(0));
+    let (weight_row, bias_row) = (weight.row(0), bias.row(0));
     for r in 0..input.rows() {
-        let src = input.row(r);
-        let dst = out.row_mut(r);
-        let mean = src.iter().sum::<f32>() / cols as f32;
-        let var = src.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / cols as f32;
+        let input_row = input.row(r);
+        let out_row = out.row_mut(r);
+        let mean = input_row.iter().sum::<f32>() / cols as f32;
+        let var = input_row.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / cols as f32;
+        // inv_std = 1 / sqrt(var + eps)
         let inv_std = 1.0 / (var + eps).sqrt();
-        for (((slot, &x), &wi), &bi) in dst.iter_mut().zip(src).zip(w).zip(b) {
-            *slot = (x - mean) * inv_std * wi + bi;
+        let row_terms = out_row
+            .iter_mut()
+            .zip(input_row)
+            .zip(weight_row)
+            .zip(bias_row);
+        for (((slot, &x), &scale), &shift) in row_terms {
+            *slot = (x - mean) * inv_std * scale + shift;
         }
     }
 }
@@ -70,17 +72,16 @@ mod tests {
         }
     }
 
-    /// Normalizes `input [rows, cols]` with `weight`/`bias` single rows.
-    fn norm_vec(input: &[f32], rows: usize, cols: usize, w: &[f32], b: &[f32]) -> Vec<f32> {
+    /// Normalizes `input [rows, cols]` with single-row `weight` and `bias`.
+    fn norm_vec(input: &[f32], rows: usize, cols: usize, weight: &[f32], bias: &[f32]) -> Vec<f32> {
         let mut out = vec![0.0f32; input.len()];
+        let shape = Shape::new(rows, cols);
         let row_shape = Shape::new(1, cols);
-        norm(
-            TensorView::contiguous(input, Shape::new(rows, cols)),
-            TensorView::contiguous(w, row_shape),
-            TensorView::contiguous(b, row_shape),
-            0.0,
-            TensorViewMut::contiguous(&mut out, Shape::new(rows, cols)),
-        );
+        let input_view = TensorView::contiguous(input, shape);
+        let weight_view = TensorView::contiguous(weight, row_shape);
+        let bias_view = TensorView::contiguous(bias, row_shape);
+        let out_view = TensorViewMut::contiguous(&mut out, shape);
+        norm(input_view, weight_view, bias_view, 0.0, out_view);
         out
     }
 }

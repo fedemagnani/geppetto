@@ -29,7 +29,7 @@ fn fixture_file_reads_back_every_value_and_tensor_byte() {
     ];
     let f32_weight = f32_bytes(&[1.0, 2.0, 3.0]);
     let f16_weight: Vec<u8> = (0..8).collect();
-    let mut builder = FixtureBuilder::new().alignment(64);
+    let mut builder = FixtureBuilder::new().with_alignment(64);
     for (key, value) in &written_metadata {
         builder = builder.kv(key, value.clone());
     }
@@ -63,9 +63,10 @@ fn fixture_file_reads_back_every_value_and_tensor_byte() {
         f16_weight,
         "f16 data must read back byte-exact at two bytes per element"
     );
+    let q8_0_data = file.tensor_data("q8_0");
     assert!(
         matches!(
-            file.tensor_data("q8_0"),
+            q8_0_data,
             Err(GgufError::UnsupportedTensorType {
                 type_id: Q8_0_ID,
                 ..
@@ -81,14 +82,14 @@ fn truncation_is_rejected_at_every_point() {
         .kv("key", Value::String("value".into()))
         .tensor("t", &[4], F32_ID, f32_bytes(&[1.0, 2.0, 3.0, 4.0]))
         .build();
-    assert!(
-        GgufFile::from_bytes(bytes.clone()).is_ok(),
-        "the untruncated file must parse"
-    );
-    for len in 0..bytes.len() {
+    let is_untruncated_parsed = GgufFile::from_bytes(bytes.clone()).is_ok();
+    assert!(is_untruncated_parsed, "the untruncated file must parse");
+    for prefix_len in 0..bytes.len() {
+        let prefix = bytes[..prefix_len].to_vec();
+        let is_prefix_rejected = GgufFile::from_bytes(prefix).is_err();
         assert!(
-            GgufFile::from_bytes(bytes[..len].to_vec()).is_err(),
-            "prefix of {len} bytes must not parse"
+            is_prefix_rejected,
+            "prefix of {prefix_len} bytes must not parse"
         );
     }
 }
@@ -99,9 +100,10 @@ fn tensor_layouts_that_misplace_data_are_rejected() {
         .tensor("a", &[4], F32_ID, f32_bytes(&[1.0, 2.0, 3.0, 4.0]))
         .tensor_at("b", &[4], F32_ID, f32_bytes(&[5.0, 6.0, 7.0, 8.0]), 0)
         .build();
+    let overlapping_parse = GgufFile::from_bytes(overlapping);
     assert!(
         matches!(
-            GgufFile::from_bytes(overlapping),
+            overlapping_parse,
             Err(GgufError::BadTensorOffset { name, offset: 0, expected: 32 }) if name == "b"
         ),
         "a tensor overlapping its predecessor must be rejected"
@@ -110,9 +112,10 @@ fn tensor_layouts_that_misplace_data_are_rejected() {
     let gap_before_first = FixtureBuilder::new()
         .tensor_at("a", &[1], F32_ID, f32_bytes(&[1.0]), 32)
         .build();
+    let gap_before_first_parse = GgufFile::from_bytes(gap_before_first);
     assert!(
         matches!(
-            GgufFile::from_bytes(gap_before_first),
+            gap_before_first_parse,
             Err(GgufError::BadTensorOffset { .. })
         ),
         "the first tensor must start at the data section"
@@ -122,9 +125,10 @@ fn tensor_layouts_that_misplace_data_are_rejected() {
         .tensor("t", &[1], F32_ID, f32_bytes(&[1.0]))
         .tensor_at("t", &[1], F32_ID, f32_bytes(&[2.0]), 32)
         .build();
+    let duplicate_name_parse = GgufFile::from_bytes(duplicate_name);
     assert!(
         matches!(
-            GgufFile::from_bytes(duplicate_name),
+            duplicate_name_parse,
             Err(GgufError::DuplicateTensor(name)) if name == "t"
         ),
         "a tensor name must resolve to exactly one byte range"
@@ -133,24 +137,26 @@ fn tensor_layouts_that_misplace_data_are_rejected() {
     let zero_dim = FixtureBuilder::new()
         .tensor("z", &[0], F32_ID, vec![])
         .build();
+    let zero_dim_parse = GgufFile::from_bytes(zero_dim);
     assert!(
         matches!(
-            GgufFile::from_bytes(zero_dim),
+            zero_dim_parse,
             Err(GgufError::ZeroDim { name }) if name == "z"
         ),
         "a zero dim must be rejected before it reaches a shape"
     );
 
-    let zero_alignment = FixtureBuilder::new().alignment(0).build();
+    let zero_alignment = FixtureBuilder::new().with_alignment(0).build();
+    let zero_alignment_parse = GgufFile::from_bytes(zero_alignment);
     assert!(
-        matches!(
-            GgufFile::from_bytes(zero_alignment),
-            Err(GgufError::InvalidAlignment(0))
-        ),
+        matches!(zero_alignment_parse, Err(GgufError::InvalidAlignment(0))),
         "a non-power-of-two alignment must be rejected before offsets are padded to it"
     );
 }
 
 fn f32_bytes(values: &[f32]) -> Vec<u8> {
-    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
 }

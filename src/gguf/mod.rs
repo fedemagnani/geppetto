@@ -1,8 +1,4 @@
-//! GGUF container format reader (versions 2 and 3, little-endian).
-//!
-//! Reference: `ggml/src/gguf.cpp` in llama.cpp. The reader is format-complete
-//! for metadata and tensor infos; tensor *data* access requires a type that
-//! maps to [`crate::tensor::DType`] (quantized types arrive in a later epoch).
+//! Reads the GGUF container format (versions 2 and 3, little-endian).
 
 mod error;
 mod reader;
@@ -20,5 +16,5 @@ pub use value::{ArrayValue, Value, ValueType};
 
 pub(crate) const MAGIC: [u8; 4] = *b"GGUF";
 
-/// Hard cap on array lengths, mirroring `GGUF_MAX_ARRAY_ELEMENTS`.
+/// Caps array lengths, mirroring `GGUF_MAX_ARRAY_ELEMENTS`.
 pub(crate) const MAX_ARRAY_ELEMENTS: u64 = 1 << 30;

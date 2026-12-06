@@ -3,25 +3,7 @@ use crate::tensor::{
     Shape, TensorView, TensorViewMut, matmul_nn_causal, matmul_nt, softmax_causal,
 };
 
-/// Multi-head causal self-attention for one layer, over arena regions --
-/// no allocation, no mask tensor, no per-head copies.
-///
-/// `qkv` is the fused activation region, rows `q | k | v` of width
-/// `3 * n_embd`; only the Q columns are read here (K and V were already
-/// appended to the cache). `keys` and `values` are the layer's cache prefixes
-/// `[n_kv, n_embd]`, row-major. `scores` (`>= n_new * n_kv`) and `attn_out`
-/// (`>= n_new * n_embd`) are scratch regions this function fully owns for the
-/// call: `attn_out`'s active prefix is the output.
-///
-/// Heads run strictly sequentially: head `h` touches only its `head_dim`
-/// column block, but the *backing slices* of sibling blocks overlap (the
-/// stride gaps), so a strided view is mounted inside the loop and dropped
-/// before the next iteration -- never collected.
-///
-/// The causal structure is the per-row prefix bound `n_past + i + 1` shared
-/// by [`softmax_causal`] and [`matmul_nn_causal`]; columns beyond it are
-/// never read, so the score matmul's upper triangle is dead work only during
-/// prefill and no `-inf` mask ever exists.
+/// Computes causal multi-head attention `softmax(q·kᵀ / sqrt(head_dim))·v` per head, over arena regions.
 #[hotpath::measure]
 #[allow(clippy::too_many_arguments)]
 pub fn multi_head_attention(
@@ -38,45 +20,44 @@ pub fn multi_head_attention(
     let n_embd = n_head * head_dim;
     let qkv_width = 3 * n_embd;
     let n_kv = n_past + n_new;
-    let scale = 1.0 / (head_dim as f32).sqrt();
+    let head_dim_sqrt = (head_dim as f32).sqrt();
+    let scale = 1.0 / head_dim_sqrt;
 
-    // one poison for the whole loop: heads write disjoint column blocks, and
-    // a per-head poison would wipe the previous heads' output
+    // poisoned once: heads write disjoint column blocks of attn_out
     poison(attn_out);
 
-    for h in 0..n_head {
-        let off = h * head_dim;
+    for head in 0..n_head {
+        let head_offset = head * head_dim;
         let head_shape = |rows: usize| Shape::new(rows, head_dim);
 
         let q_shape = head_shape(n_new);
-        let q_block = &qkv[off..off + q_shape.strided_len(qkv_width)];
+        let q_block_len = q_shape.strided_len(qkv_width);
+        let q_block = &qkv[head_offset..head_offset + q_block_len];
         let q_h = TensorView::strided(q_block, q_shape, qkv_width);
         let kv_shape = head_shape(n_kv);
-        let k_block = &keys[off..off + kv_shape.strided_len(n_embd)];
+        let kv_block_len = kv_shape.strided_len(n_embd);
+        let k_block = &keys[head_offset..head_offset + kv_block_len];
         let k_h = TensorView::strided(k_block, kv_shape, n_embd);
 
         poison(scores);
         let scores_prefix = &mut scores[..n_new * n_kv];
         let scores_shape = Shape::new(n_new, n_kv);
-        matmul_nt(
-            q_h,
-            k_h,
-            TensorViewMut::contiguous(scores_prefix, scores_shape),
-        );
-        for (i, row) in scores_prefix.chunks_exact_mut(n_kv).enumerate() {
-            let bound = (n_past + i + 1).min(n_kv);
-            for s in &mut row[..bound] {
-                *s *= scale;
+        let raw_scores = TensorViewMut::contiguous(scores_prefix, scores_shape);
+        matmul_nt(q_h, k_h, raw_scores);
+        for (row_index, row) in scores_prefix.chunks_exact_mut(n_kv).enumerate() {
+            // causal mask: query row i sees only the first n_past + i + 1 keys
+            let n_visible_keys = (n_past + row_index + 1).min(n_kv);
+            for score in &mut row[..n_visible_keys] {
+                *score *= scale;
             }
         }
-        softmax_causal(
-            TensorViewMut::contiguous(scores_prefix, scores_shape),
-            n_past,
-        );
+        let scaled_scores = TensorViewMut::contiguous(scores_prefix, scores_shape);
+        softmax_causal(scaled_scores, n_past);
 
-        let v_block = &values[off..off + kv_shape.strided_len(n_embd)];
+        let v_block = &values[head_offset..head_offset + kv_block_len];
         let v_h = TensorView::strided(v_block, kv_shape, n_embd);
-        let out_block = &mut attn_out[off..off + q_shape.strided_len(n_embd)];
+        let out_block_len = q_shape.strided_len(n_embd);
+        let out_block = &mut attn_out[head_offset..head_offset + out_block_len];
         let out_h = TensorViewMut::strided(out_block, q_shape, n_embd);
         let probs = TensorView::contiguous(&scores[..n_new * n_kv], scores_shape);
         matmul_nn_causal(probs, v_h, out_h, n_past);
@@ -126,8 +107,7 @@ mod tests {
         );
     }
 
-    /// Runs attention with q rows padded into a fused `q | k | v` layout (the
-    /// K/V columns hold junk: attention must only read Q) and fresh scratch.
+    /// Runs attention over fresh scratch, padding q into a fused `q | k | v` layout whose K/V columns hold junk.
     fn attend(
         q: &[f32],
         keys: &[f32],

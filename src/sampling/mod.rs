@@ -1,6 +1,4 @@
-//! Token sampling: one [`Sampler`] strategy per struct.
-//!
-//! Reference: `src/llama-sampler.cpp`, whose chain order [`Stochastic`] mirrors.
+//! Sample tokens from logits, one [`Sampler`] strategy per struct.
 
 mod candidates;
 mod error;
@@ -21,7 +19,7 @@ pub use top_p::TopP;
 
 use crate::tokenizer::TokenId;
 
-/// Picks one token from a row of logits, one entry per vocab id.
+/// Sample one token from a row of logits, one entry per vocab id.
 pub trait Sampler {
     fn sample(&mut self, logits: &[f32]) -> Result<TokenId, SamplingError>;
 }

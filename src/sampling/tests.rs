@@ -6,17 +6,20 @@ use crate::sampling::{Greedy, Sampler, SamplingError, Stochastic, StochasticConf
 fn draws_follow_the_probabilities() {
     let probs = [0.6f32, 0.3, 0.1];
     let logits = log_probs(&probs);
-    let mut sampler = Stochastic::new(config(1.0, 0, 1.0, 2024)).unwrap();
+    let untruncated = config(1.0, 0, 1.0, 2024);
+    let mut sampler = Stochastic::new(untruncated).unwrap();
 
-    const N: usize = 60_000;
+    const N_DRAWS: usize = 60_000;
     let mut counts = [0usize; 3];
-    for _ in 0..N {
-        counts[sampler.sample(&logits).unwrap() as usize] += 1;
+    for _draw_index in 0..N_DRAWS {
+        let token = sampler.sample(&logits).unwrap();
+        counts[token as usize] += 1;
     }
     for (token, &expected) in probs.iter().enumerate() {
-        let observed = counts[token] as f32 / N as f32;
+        let observed = counts[token] as f32 / N_DRAWS as f32;
+        let is_close = (observed - expected).abs() < 0.01;
         assert!(
-            (observed - expected).abs() < 0.01,
+            is_close,
             "draw frequencies must match the softmax: token {token} sampled {observed}, expected {expected}"
         );
     }
@@ -24,19 +27,18 @@ fn draws_follow_the_probabilities() {
 
 #[test]
 fn draws_stay_within_the_top_k_then_top_p_survivors() {
-    // top-k 3 renormalizes to [.44, .33, .22], so top-p 0.75 keeps ids 0 and 1;
-    // top-p alone would have kept id 2 as well (cumulative .4, .7, .9)
     let logits = log_probs(&[0.4, 0.3, 0.2, 0.06, 0.04]);
-    let mut sampler = Stochastic::new(config(1.0, 3, 0.75, 5)).unwrap();
+    let top_k_then_top_p = config(1.0, 3, 0.75, 5);
+    let mut sampler = Stochastic::new(top_k_then_top_p).unwrap();
     let mut is_drawn = [false; 5];
-    for _ in 0..500 {
+    for _draw_index in 0..500 {
         let token = sampler.sample(&logits).unwrap();
         is_drawn[token as usize] = true;
     }
     assert_eq!(
         is_drawn,
         [true, true, false, false, false],
-        "top-k must run before top-p, and only their survivors may be drawn"
+        "top-k must run before top-p (renormalizing to [.44, .33, .22] so 0.75 drops id 2), and only their survivors may be drawn"
     );
 }
 
@@ -44,8 +46,9 @@ fn draws_stay_within_the_top_k_then_top_p_survivors() {
 fn temperature_approaching_zero_converges_to_greedy() {
     let logits = [0.5, 2.0, 1.0, 1.9];
     let greedy_token = Greedy.sample(&logits).unwrap();
-    let mut near_zero_temperature = Stochastic::new(config(1e-6, 0, 1.0, 99)).unwrap();
-    for _ in 0..64 {
+    let near_zero_config = config(1e-6, 0, 1.0, 99);
+    let mut near_zero_temperature = Stochastic::new(near_zero_config).unwrap();
+    for _draw_index in 0..64 {
         let token = near_zero_temperature.sample(&logits).unwrap();
         assert_eq!(
             token, greedy_token,
@@ -63,7 +66,8 @@ fn greedy_breaks_ties_toward_the_lowest_id() {
 #[test]
 fn invalid_logits_are_rejected() {
     let mut greedy = Greedy;
-    let mut stochastic = Stochastic::new(config(1.0, 0, 1.0, 0)).unwrap();
+    let untruncated = config(1.0, 0, 1.0, 0);
+    let mut stochastic = Stochastic::new(untruncated).unwrap();
     let samplers: [&mut dyn Sampler; 2] = [&mut greedy, &mut stochastic];
     for sampler in samplers {
         let empty_error = sampler.sample(&[]).unwrap_err();
@@ -83,18 +87,25 @@ fn invalid_logits_are_rejected() {
 
 #[test]
 fn invalid_configs_are_rejected() {
-    for bad in [0.0, -1.0, f32::NAN] {
-        let error = Stochastic::new(config(bad, 0, 1.0, 0)).unwrap_err();
+    for bad_temperature in [0.0, -1.0, f32::NAN] {
+        let bad_config = config(bad_temperature, 0, 1.0, 0);
+        let error = Stochastic::new(bad_config).unwrap_err();
+        let is_temperature_rejected = matches!(
+            error,
+            SamplingError::InvalidTemperature(_rejected_temperature)
+        );
         assert!(
-            matches!(error, SamplingError::InvalidTemperature(_)),
-            "temperature {bad} must be rejected: greedy is its own sampler"
+            is_temperature_rejected,
+            "temperature {bad_temperature} must be rejected: greedy is its own sampler"
         );
     }
-    for bad in [-0.1, 1.5, f32::NAN] {
-        let error = Stochastic::new(config(1.0, 0, bad, 0)).unwrap_err();
+    for bad_top_p in [-0.1, 1.5, f32::NAN] {
+        let bad_config = config(1.0, 0, bad_top_p, 0);
+        let error = Stochastic::new(bad_config).unwrap_err();
+        let is_top_p_rejected = matches!(error, SamplingError::InvalidTopP(_rejected_top_p));
         assert!(
-            matches!(error, SamplingError::InvalidTopP(_)),
-            "top_p {bad} must be rejected: it is a probability mass in [0, 1]"
+            is_top_p_rejected,
+            "top_p {bad_top_p} must be rejected: it is a probability mass in [0, 1]"
         );
     }
 }
@@ -109,7 +120,7 @@ fn config(temperature: f32, top_k: usize, top_p: f32, seed: u64) -> StochasticCo
     }
 }
 
-/// Logits that are log-probabilities, so an untruncated softmax reproduces them.
+/// Turn `probs` into log-probability logits, so an untruncated softmax reproduces them.
 fn log_probs(probs: &[f32]) -> Vec<f32> {
     probs.iter().map(|p| p.ln()).collect()
 }

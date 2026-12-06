@@ -1,6 +1,7 @@
 use crate::gguf::GgufError;
 use crate::tensor::TensorError;
 
+/// Enumerates the failures of loading or running the GPT-2 model.
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
     #[error(transparent)]

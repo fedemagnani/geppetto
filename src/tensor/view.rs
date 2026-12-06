@@ -1,14 +1,8 @@
-//! Borrowed 2D views over f32 data: the operand and output types the op
-//! drivers consume. A view is `(data, shape, row_stride)` -- `rows` rows of
-//! `cols` elements whose starts sit `row_stride` apart. `row_stride == cols`
-//! is the contiguous common case; a larger stride mounts a column block of a
-//! wider buffer (one attention head of a fused QKV activation) without
-//! copying. Views never own or allocate: the data lives in the arena or the
-//! mmap'd weights, and a view is mounted just in time for each call.
+//! Mounts borrowed strided 2D views over f32 data.
 
 use crate::tensor::Shape;
 
-/// Shared borrowed view; `Copy`, passed by value.
+/// Borrows a read-only strided view over f32 tensor data.
 #[derive(Debug, Clone, Copy)]
 pub struct TensorView<'a> {
     data: &'a [f32],
@@ -16,8 +10,7 @@ pub struct TensorView<'a> {
     row_stride: usize,
 }
 
-/// Exclusive borrowed view, for op outputs and in-place ops. Passed by value
-/// and consumed; use [`TensorViewMut::reborrow`] to keep the original usable.
+/// Borrows an exclusive strided view over f32 tensor data, for op outputs.
 #[derive(Debug)]
 pub struct TensorViewMut<'a> {
     data: &'a mut [f32],
@@ -25,30 +18,17 @@ pub struct TensorViewMut<'a> {
     row_stride: usize,
 }
 
-/// The strided-view invariant, checked once at mount time: every row is
-/// `cols` long, row starts are `row_stride` apart, and the last row has no
-/// trailing gap (so `data` is exactly spanned).
-fn check(len: usize, shape: Shape, row_stride: usize) {
-    assert!(
-        row_stride >= shape.cols(),
-        "view: row_stride {row_stride} shorter than a row of {shape}"
-    );
-    assert_eq!(
-        len,
-        shape.strided_len(row_stride),
-        "view: data length {len} does not fit {shape} with row_stride {row_stride}"
-    );
-}
-
 impl<'a> TensorView<'a> {
-    /// Contiguous view: rows packed back to back.
+    /// Mounts a contiguous view: rows packed back to back.
     pub fn contiguous(data: &'a [f32], shape: Shape) -> TensorView<'a> {
-        TensorView::strided(data, shape, shape.cols())
+        let row_stride = shape.cols();
+        TensorView::strided(data, shape, row_stride)
     }
 
-    /// Strided view over a column block of a wider buffer.
+    /// Mounts a strided view over a column block of a wider buffer.
     pub fn strided(data: &'a [f32], shape: Shape, row_stride: usize) -> TensorView<'a> {
-        check(data.len(), shape, row_stride);
+        let len = data.len();
+        assert_strided_view_fits(len, shape, row_stride);
         TensorView {
             data,
             shape,
@@ -56,6 +36,13 @@ impl<'a> TensorView<'a> {
         }
     }
 
+    /// Returns row `r` as a contiguous slice of `cols` elements.
+    pub fn row(&self, r: usize) -> &'a [f32] {
+        let start = r * self.row_stride;
+        let end = start + self.shape.cols();
+        &self.data[start..end]
+    }
+
     pub fn shape(&self) -> Shape {
         self.shape
     }
@@ -67,23 +54,19 @@ impl<'a> TensorView<'a> {
     pub fn cols(&self) -> usize {
         self.shape.cols()
     }
-
-    /// Row `r` as a contiguous slice of `cols` elements.
-    pub fn row(&self, r: usize) -> &'a [f32] {
-        let start = r * self.row_stride;
-        &self.data[start..start + self.shape.cols()]
-    }
 }
 
 impl<'a> TensorViewMut<'a> {
-    /// Contiguous view: rows packed back to back.
+    /// Mounts a contiguous view: rows packed back to back.
     pub fn contiguous(data: &'a mut [f32], shape: Shape) -> TensorViewMut<'a> {
-        TensorViewMut::strided(data, shape, shape.cols())
+        let row_stride = shape.cols();
+        TensorViewMut::strided(data, shape, row_stride)
     }
 
-    /// Strided view over a column block of a wider buffer.
+    /// Mounts a strided view over a column block of a wider buffer.
     pub fn strided(data: &'a mut [f32], shape: Shape, row_stride: usize) -> TensorViewMut<'a> {
-        check(data.len(), shape, row_stride);
+        let len = data.len();
+        assert_strided_view_fits(len, shape, row_stride);
         TensorViewMut {
             data,
             shape,
@@ -91,6 +74,28 @@ impl<'a> TensorViewMut<'a> {
         }
     }
 
+    /// Returns row `r` as a contiguous slice of `cols` elements.
+    pub fn row(&self, r: usize) -> &[f32] {
+        let start = r * self.row_stride;
+        let end = start + self.shape.cols();
+        &self.data[start..end]
+    }
+
+    pub fn row_mut(&mut self, r: usize) -> &mut [f32] {
+        let start = r * self.row_stride;
+        let end = start + self.shape.cols();
+        &mut self.data[start..end]
+    }
+
+    /// Reborrows a shorter-lived exclusive view, so the original survives being passed by value.
+    pub fn reborrow(&mut self) -> TensorViewMut<'_> {
+        TensorViewMut {
+            data: self.data,
+            shape: self.shape,
+            row_stride: self.row_stride,
+        }
+    }
+
     pub fn shape(&self) -> Shape {
         self.shape
     }
@@ -102,27 +107,20 @@ impl<'a> TensorViewMut<'a> {
     pub fn cols(&self) -> usize {
         self.shape.cols()
     }
+}
 
-    /// Row `r` as a contiguous slice of `cols` elements.
-    pub fn row(&self, r: usize) -> &[f32] {
-        let start = r * self.row_stride;
-        &self.data[start..start + self.shape.cols()]
-    }
-
-    pub fn row_mut(&mut self, r: usize) -> &mut [f32] {
-        let start = r * self.row_stride;
-        &mut self.data[start..start + self.shape.cols()]
-    }
-
-    /// A shorter-lived exclusive view of the same data, so the original
-    /// survives being passed by value to an op.
-    pub fn reborrow(&mut self) -> TensorViewMut<'_> {
-        TensorViewMut {
-            data: self.data,
-            shape: self.shape,
-            row_stride: self.row_stride,
-        }
-    }
+/// Asserts a strided view fits: rows `row_stride >= cols` apart, `len` spanned exactly.
+fn assert_strided_view_fits(len: usize, shape: Shape, row_stride: usize) {
+    let cols = shape.cols();
+    assert!(
+        row_stride >= cols,
+        "view: row_stride {row_stride} shorter than a row of {shape}"
+    );
+    let strided_len = shape.strided_len(row_stride);
+    assert_eq!(
+        len, strided_len,
+        "view: data length {len} does not fit {shape} with row_stride {row_stride}"
+    );
 }
 
 #[cfg(test)]
@@ -160,17 +158,15 @@ mod tests {
     #[should_panic(expected = "does not fit")]
     fn trailing_gap_after_last_row_panics() {
         let two_rows_of_two_at_stride_four_span_six = [0.0; 8];
-        let _ = TensorView::strided(
-            &two_rows_of_two_at_stride_four_span_six,
-            Shape::new(2, 2),
-            4,
-        );
+        let shape = Shape::new(2, 2);
+        let _view = TensorView::strided(&two_rows_of_two_at_stride_four_span_six, shape, 4);
     }
 
     #[test]
     #[should_panic(expected = "shorter than a row")]
     fn stride_shorter_than_a_row_panics() {
         let data = [0.0; 6];
-        let _ = TensorView::strided(&data, Shape::new(2, 3), 2);
+        let shape = Shape::new(2, 3);
+        let _view = TensorView::strided(&data, shape, 2);
     }
 }

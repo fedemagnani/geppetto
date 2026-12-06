@@ -1,18 +1,9 @@
-//! Incremental UTF-8 assembly for streaming output.
-//!
-//! Byte-level BPE splits multi-byte characters across tokens, so the bytes of
-//! a single token are often not valid UTF-8 on their own. This buffers the
-//! incomplete tail until the following token completes it.
+//! Streams decoded token bytes as complete UTF-8 text.
 
-/// Accumulates decoded bytes and hands back only the text that is complete.
-///
-/// The output matches `String::from_utf8_lossy` over the concatenated input:
-/// genuinely invalid sequences become U+FFFD, while a merely unfinished tail
-/// waits for the next push.
+/// Streams bytes as complete UTF-8 text, matching `String::from_utf8_lossy` over the whole input.
 #[derive(Debug, Default)]
 pub struct Utf8Stream {
-    /// Bytes seen but not yet emitted: always a proper prefix of some
-    /// multi-byte character.
+    /// Bytes seen but not yet emitted: always a proper prefix of some multi-byte character.
     buffer: Vec<u8>,
 }
 
@@ -21,8 +12,7 @@ impl Utf8Stream {
         Utf8Stream::default()
     }
 
-    /// Appends `bytes` and pushes every character that is now complete onto
-    /// `out`.
+    /// Pushes `bytes` into the stream, appending every now-complete character to `out`.
     pub fn push(&mut self, bytes: &[u8], out: &mut String) {
         self.buffer.extend_from_slice(bytes);
         loop {
@@ -36,26 +26,24 @@ impl Utf8Stream {
             };
 
             let valid_up_to = error.valid_up_to();
-            // `valid_up_to` is by definition the length of a valid prefix
-            let valid =
+            let valid_prefix =
                 std::str::from_utf8(&self.buffer[..valid_up_to]).expect("prefix is valid utf-8");
-            out.push_str(valid);
+            out.push_str(valid_prefix);
 
             let Some(invalid_len) = error.error_len() else {
-                // an unfinished character: keep it and wait for more bytes
+                // an unfinished character waits for more bytes
                 self.buffer.drain(..valid_up_to);
                 return;
             };
-            // a genuinely malformed sequence: replace it and keep scanning
             out.push(char::REPLACEMENT_CHARACTER);
             self.buffer.drain(..valid_up_to + invalid_len);
         }
     }
 
-    /// Flushes whatever is left. Anything still buffered is an unfinished
-    /// character that will never be completed, so it becomes one U+FFFD.
+    /// Finishes the stream, flushing a never-completed tail to `out` as one U+FFFD.
     pub fn finish(&mut self, out: &mut String) {
-        if self.buffer.is_empty() {
+        let is_buffer_empty = self.buffer.is_empty();
+        if is_buffer_empty {
             return;
         }
         self.buffer.clear();

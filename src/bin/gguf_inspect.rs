@@ -34,7 +34,8 @@ fn main() -> ExitCode {
 
     println!("\nmetadata:");
     for (key, value) in file.metadata().iter() {
-        println!("  {key}: {}", fmt_value(value));
+        let formatted_value = format_value(value);
+        println!("  {key}: {formatted_value}");
     }
 
     println!("\ntensor table:");
@@ -45,66 +46,84 @@ fn main() -> ExitCode {
             .map(u64::to_string)
             .collect::<Vec<_>>()
             .join(" x ");
-        let dtype = info
-            .dtype()
-            .map_or_else(|| format!("type#{}", info.type_id), |d| d.to_string());
-        let bytes = info.nbytes().map_or_else(|| "?".into(), |b| b.to_string());
+        let dtype = info.dtype().map_or_else(
+            || format!("type#{}", info.type_id),
+            |dtype| dtype.to_string(),
+        );
+        let nbytes = info
+            .nbytes()
+            .map_or_else(|| "?".into(), |nbytes| nbytes.to_string());
         println!(
-            "  {:<48} {:>6} [{dims}] offset={} bytes={bytes}",
+            "  {:<48} {:>6} [{dims}] offset={} bytes={nbytes}",
             info.name, dtype, info.offset
         );
     }
     ExitCode::SUCCESS
 }
 
-fn fmt_value(value: &Value) -> String {
+fn format_value(value: &Value) -> String {
     let value_type = value.value_type();
     let payload = match value {
-        Value::U8(v) => v.to_string(),
-        Value::I8(v) => v.to_string(),
-        Value::U16(v) => v.to_string(),
-        Value::I16(v) => v.to_string(),
-        Value::U32(v) => v.to_string(),
-        Value::I32(v) => v.to_string(),
-        Value::F32(v) => v.to_string(),
-        Value::Bool(v) => v.to_string(),
-        Value::String(v) => fmt_str(v),
-        Value::U64(v) => v.to_string(),
-        Value::I64(v) => v.to_string(),
-        Value::F64(v) => v.to_string(),
-        Value::Array(arr) => {
-            let head = fmt_array_head(arr, 4);
-            let tail = if arr.len() > 4 { ", ..." } else { "" };
-            return format!("[{} x {}] [{head}{tail}]", arr.elem_type(), arr.len());
+        Value::U8(scalar) => scalar.to_string(),
+        Value::I8(scalar) => scalar.to_string(),
+        Value::U16(scalar) => scalar.to_string(),
+        Value::I16(scalar) => scalar.to_string(),
+        Value::U32(scalar) => scalar.to_string(),
+        Value::I32(scalar) => scalar.to_string(),
+        Value::F32(scalar) => scalar.to_string(),
+        Value::Bool(scalar) => scalar.to_string(),
+        Value::String(scalar) => format_truncated_str(scalar),
+        Value::U64(scalar) => scalar.to_string(),
+        Value::I64(scalar) => scalar.to_string(),
+        Value::F64(scalar) => scalar.to_string(),
+        Value::Array(array) => {
+            let head = format_array_head(array, 4);
+            let is_truncated = array.len() > 4;
+            let ellipsis = if is_truncated { ", ..." } else { "" };
+            let elem_type = array.elem_type();
+            let len = array.len();
+            return format!("[{elem_type} x {len}] [{head}{ellipsis}]");
         }
     };
     format!("[{value_type}] {payload}")
 }
 
-fn fmt_array_head(arr: &ArrayValue, n: usize) -> String {
-    fn join<T, F: Fn(&T) -> String>(v: &[T], n: usize, f: F) -> String {
-        v.iter().take(n).map(f).collect::<Vec<_>>().join(", ")
+fn format_array_head(array: &ArrayValue, max_elements: usize) -> String {
+    fn join_first<T, F: Fn(&T) -> String>(
+        elements: &[T],
+        max_elements: usize,
+        format_element: F,
+    ) -> String {
+        elements
+            .iter()
+            .take(max_elements)
+            .map(format_element)
+            .collect::<Vec<_>>()
+            .join(", ")
     }
-    match arr {
-        ArrayValue::U8(v) => join(v, n, u8::to_string),
-        ArrayValue::I8(v) => join(v, n, i8::to_string),
-        ArrayValue::U16(v) => join(v, n, u16::to_string),
-        ArrayValue::I16(v) => join(v, n, i16::to_string),
-        ArrayValue::U32(v) => join(v, n, u32::to_string),
-        ArrayValue::I32(v) => join(v, n, i32::to_string),
-        ArrayValue::F32(v) => join(v, n, f32::to_string),
-        ArrayValue::Bool(v) => join(v, n, bool::to_string),
-        ArrayValue::String(v) => join(v, n, |s| fmt_str(s)),
-        ArrayValue::U64(v) => join(v, n, u64::to_string),
-        ArrayValue::I64(v) => join(v, n, i64::to_string),
-        ArrayValue::F64(v) => join(v, n, f64::to_string),
+    match array {
+        ArrayValue::U8(elements) => join_first(elements, max_elements, u8::to_string),
+        ArrayValue::I8(elements) => join_first(elements, max_elements, i8::to_string),
+        ArrayValue::U16(elements) => join_first(elements, max_elements, u16::to_string),
+        ArrayValue::I16(elements) => join_first(elements, max_elements, i16::to_string),
+        ArrayValue::U32(elements) => join_first(elements, max_elements, u32::to_string),
+        ArrayValue::I32(elements) => join_first(elements, max_elements, i32::to_string),
+        ArrayValue::F32(elements) => join_first(elements, max_elements, f32::to_string),
+        ArrayValue::Bool(elements) => join_first(elements, max_elements, bool::to_string),
+        ArrayValue::String(elements) => join_first(elements, max_elements, |string| {
+            format_truncated_str(string)
+        }),
+        ArrayValue::U64(elements) => join_first(elements, max_elements, u64::to_string),
+        ArrayValue::I64(elements) => join_first(elements, max_elements, i64::to_string),
+        ArrayValue::F64(elements) => join_first(elements, max_elements, f64::to_string),
     }
 }
 
-fn fmt_str(s: &str) -> String {
-    let mut out: String = s.chars().take(60).collect();
-    if s.chars().count() > 60 {
-        out.push_str("...");
+fn format_truncated_str(string: &str) -> String {
+    let mut truncated: String = string.chars().take(60).collect();
+    let is_truncated = string.chars().count() > 60;
+    if is_truncated {
+        truncated.push_str("...");
     }
-    format!("{out:?}")
+    format!("{truncated:?}")
 }

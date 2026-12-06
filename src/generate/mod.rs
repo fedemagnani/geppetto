@@ -1,9 +1,4 @@
-//! The generation loop: prefill a prompt, then decode one token at a time.
-//!
-//! Reference: the loop shape of `tools/main` and `llama-context`. This works
-//! in token ids and knows nothing about text, so it drives a model with no
-//! tokenizer (the tiny test model) as readily as a real one; detokenization is
-//! the caller's job, with [`Utf8Stream`] for the streaming case.
+//! Generates token ids: prefills a prompt, then decodes one token at a time.
 
 mod error;
 mod stream;
@@ -16,27 +11,55 @@ pub use stream::Utf8Stream;
 
 use crate::gpt2::{Gpt2Model, Gpt2State};
 use crate::sampling::Sampler;
-use crate::tensor::MatmulNtKernel;
+use crate::tensor::MatMulNtKernel;
 use crate::tensor::ops::mul::matmul_nt::MatMulNtPackedNeon;
 use crate::tokenizer::TokenId;
 
-/// Drives one sequence: owns its inference state and sampler, and forwards
-/// the prompt on the first step and a single token on each step after.
-/// Generic over the sampling strategy and the model's matmul kernel.
-pub struct Generator<'a, S: Sampler, K: MatmulNtKernel = MatMulNtPackedNeon> {
+/// Generates one sequence: owns its state and sampler, hides prefill vs decode, exposes the next token.
+pub struct Generator<'a, S: Sampler, K: MatMulNtKernel = MatMulNtPackedNeon> {
     model: &'a Gpt2Model<K>,
     sampler: S,
     state: Gpt2State,
     config: GenerationConfig,
-    /// Tokens to feed on the next step: the whole prompt first, then the token
-    /// just sampled. Reused rather than reallocated per step.
+    /// Tokens to feed on the next step: the whole prompt first, then the last sampled token.
     input: Vec<TokenId>,
-    generated: usize,
-    stop: Option<StopReason>,
+    n_generated: usize,
+    stop_reason: Option<StopReason>,
 }
 
-impl<'a, S: Sampler, K: MatmulNtKernel> Generator<'a, S, K> {
-    /// Runs to completion, collecting every emitted token.
+impl<'a, S: Sampler, K: MatMulNtKernel> Generator<'a, S, K> {
+    /// Creates a generator over `prompt`, rejecting prompts that are empty or longer than `n_ctx`.
+    pub fn new(
+        model: &'a Gpt2Model<K>,
+        sampler: S,
+        config: GenerationConfig,
+        prompt: &[TokenId],
+    ) -> Result<Generator<'a, S, K>, GenerateError> {
+        let is_prompt_empty = prompt.is_empty();
+        if is_prompt_empty {
+            return Err(GenerateError::EmptyPrompt);
+        }
+        let n_ctx = model.hparams().n_ctx;
+        let n_prompt = prompt.len();
+        let is_prompt_too_long = n_prompt > n_ctx;
+        if is_prompt_too_long {
+            return Err(GenerateError::PromptTooLong { n_prompt, n_ctx });
+        }
+
+        let state = model.new_state();
+        let input = prompt.to_vec();
+        Ok(Generator {
+            state,
+            model,
+            sampler,
+            config,
+            input,
+            n_generated: 0,
+            stop_reason: None,
+        })
+    }
+
+    /// Generates to completion, collecting every emitted token.
     pub fn generate_all(&mut self) -> Result<Vec<TokenId>, GenerateError> {
         let mut tokens = Vec::new();
         while let Some(token) = self.next_token()? {
@@ -45,89 +68,60 @@ impl<'a, S: Sampler, K: MatmulNtKernel> Generator<'a, S, K> {
         Ok(tokens)
     }
 
-    /// Produces the next token, or `None` once generation has stopped; check
-    /// [`Self::stop_reason`] to learn why.
-    ///
-    /// The first call forwards the entire prompt (the prefill) and samples
-    /// from its final position; later calls forward only the previous token,
-    /// which is what makes decoding incremental.
+    /// Samples the next token, or returns `None` once generation has stopped (see [`Self::stop_reason`]).
     pub fn next_token(&mut self) -> Result<Option<TokenId>, GenerateError> {
-        if self.stop.is_some() {
+        let is_stopped = self.stop_reason.is_some();
+        if is_stopped {
             return Ok(None);
         }
-        if self.generated >= self.config.max_new_tokens {
-            return Ok(self.stop_with(StopReason::MaxTokens));
+        let is_max_tokens_reached = self.n_generated >= self.config.max_new_tokens;
+        if is_max_tokens_reached {
+            self.stop_reason = Some(StopReason::MaxTokens);
+            return Ok(None);
         }
-        if self.state.n_past() + self.input.len() > self.model.hparams().n_ctx {
-            return Ok(self.stop_with(StopReason::ContextFull));
+        let n_ctx = self.model.hparams().n_ctx;
+        let n_kv_after_forward = self.state.n_past() + self.input.len();
+        let is_context_full = n_kv_after_forward > n_ctx;
+        if is_context_full {
+            self.stop_reason = Some(StopReason::ContextFull);
+            return Ok(None);
         }
 
-        // the logits are the last position's row, borrowed straight from the
-        // state's arena -- earlier prefill positions predict nothing
         let logits = self.model.forward(&mut self.state, &self.input)?;
         let token = self.sampler.sample(logits)?;
 
-        self.generated += 1;
+        self.n_generated += 1;
         self.input.clear();
         self.input.push(token);
 
-        if self.config.eos == Some(token) {
-            return Ok(self.stop_with(StopReason::Eos));
+        let is_eos = self.config.eos == Some(token);
+        if is_eos {
+            self.stop_reason = Some(StopReason::Eos);
+            return Ok(None);
         }
         Ok(Some(token))
     }
 
-    pub fn new(
-        model: &'a Gpt2Model<K>,
-        sampler: S,
-        config: GenerationConfig,
-        prompt: &[TokenId],
-    ) -> Result<Generator<'a, S, K>, GenerateError> {
-        if prompt.is_empty() {
-            return Err(GenerateError::EmptyPrompt);
-        }
-        let n_ctx = model.hparams().n_ctx;
-        if prompt.len() > n_ctx {
-            return Err(GenerateError::PromptTooLong {
-                n_prompt: prompt.len(),
-                n_ctx,
-            });
-        }
-
-        Ok(Generator {
-            state: model.new_state(),
-            model,
-            sampler,
-            config,
-            input: prompt.to_vec(),
-            generated: 0,
-            stop: None,
-        })
-    }
-
+    /// Returns why generation stopped, or `None` while it can continue.
     pub const fn stop_reason(&self) -> Option<StopReason> {
-        self.stop
+        self.stop_reason
     }
 
-    /// Tokens sampled so far, including a consumed end-of-sequence token.
-    pub const fn generated(&self) -> usize {
-        self.generated
+    /// Returns the number of generated tokens, a consumed end-of-sequence token included.
+    pub const fn n_generated(&self) -> usize {
+        self.n_generated
     }
 
     pub const fn state(&self) -> &Gpt2State {
         &self.state
     }
-
-    fn stop_with(&mut self, reason: StopReason) -> Option<TokenId> {
-        self.stop = Some(reason);
-        None
-    }
 }
 
+/// Configures when generation stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GenerationConfig {
     pub max_new_tokens: usize,
-    /// Token that ends generation. `None` runs to `max_new_tokens`.
+    /// Token that ends generation; `None` runs to `max_new_tokens`.
     pub eos: Option<TokenId>,
 }
 
@@ -140,12 +134,12 @@ impl Default for GenerationConfig {
     }
 }
 
-/// Why generation stopped.
+/// Names the reason generation had to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
     /// `max_new_tokens` were produced.
     MaxTokens,
-    /// The end-of-sequence token was sampled. It is consumed, not emitted.
+    /// The end-of-sequence token was sampled; it is consumed, not emitted.
     Eos,
     /// The context window is full, so no further token could be forwarded.
     ContextFull,
