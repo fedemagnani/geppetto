@@ -7,9 +7,7 @@ mod workload;
 use std::time::Duration;
 
 use geppetto::bench::SampleBudget;
-use geppetto::tensor::ops::mul::matmul_nt::{
-    DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductNaive,
-};
+use geppetto::tensor::ops::dot::{DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductNaive};
 
 use crate::common::{Collector, progress_bar, short_type_name};
 use crate::workload::{DOTS_PER_CALL, DotWorkload};

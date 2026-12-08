@@ -70,7 +70,7 @@ fn hand_computed_pins_the_convention() {
     );
 }
 
-/// Runs `kernel` over shapes straddling the LANES=16 boundary and a decode GEMV shape, with NaN-poisoned scratch.
+/// Runs `kernel` over shapes straddling the TOT_LANES=16 boundary and a decode GEMV shape, with NaN-poisoned scratch.
 fn assert_kernel_agrees_with_naive<K: MatMulNtKernel>() {
     let kernel_name = std::any::type_name::<K>();
     let mut rng = Rng::new(0x5EED);

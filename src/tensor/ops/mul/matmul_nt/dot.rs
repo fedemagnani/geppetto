@@ -1,28 +1,29 @@
-//! Provides the dot-product kernel family: one output element per dot of two contiguous rows.
-
-mod autovec;
-mod naive;
-
-pub use autovec::{
-    DotAutoVecFma, DotAutoVecUnfused, DotProductAutoVec, MatMulNtAutoVecFma, MatMulNtAutoVecUnfused,
-};
-pub use naive::{DotProductNaive, MatMulNtNaive, matmul_nt_naive};
+//! Provides the dot-based `matmul_nt` kernel family: one output element per [`DotProduct`] of two contiguous rows.
 
 use std::marker::PhantomData;
 
 use super::assert_matmul_nt_shapes;
+use crate::tensor::ops::dot::{
+    DEFAULT_LANES, DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductNaive,
+};
 use crate::tensor::{MatMulNtKernel, TensorView, TensorViewMut, WeightTensor};
-
-/// Computes the dot product of two equal-length contiguous rows.
-pub trait DotProduct {
-    fn dot(a: &[f32], b: &[f32]) -> f32;
-}
 
 /// Lifts a [`DotProduct`] `D` into a matmul_nt kernel: `out[i, j] = D::dot(a row i, b row j)`, raw weights, zero scratch.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MatMulNtDot<D> {
     _dot: PhantomData<D>,
 }
+
+/// Aliases the naive baseline kernel every research kernel benchmarks against.
+pub type MatMulNtNaive = MatMulNtDot<DotProductNaive>;
+
+/// Aliases the autovec dot kernel with unfused lanes.
+pub type MatMulNtAutoVecUnfused<const TOT_LANES: usize = DEFAULT_LANES> =
+    MatMulNtDot<DotAutoVecUnfused<TOT_LANES>>;
+
+/// Aliases the autovec dot kernel with fused lanes.
+pub type MatMulNtAutoVecFma<const TOT_LANES: usize = DEFAULT_LANES> =
+    MatMulNtDot<DotAutoVecFma<TOT_LANES>>;
 
 impl<D: DotProduct> MatMulNtKernel for MatMulNtDot<D> {
     type Weights = WeightTensor;
@@ -39,6 +40,11 @@ impl<D: DotProduct> MatMulNtKernel for MatMulNtDot<D> {
         let b_view = b.view();
         matmul_nt_dot::<D>(a, b_view, out);
     }
+}
+
+/// Computes matmul_nt `out[i, j] = dot(a row i, b row j)` on raw views, in the GGUF `[n, k]` weight convention.
+pub fn matmul_nt_naive(a: TensorView, b: TensorView, out: TensorViewMut) {
+    matmul_nt_dot::<DotProductNaive>(a, b, out);
 }
 
 /// Computes matmul_nt with one `D::dot` per output element.
