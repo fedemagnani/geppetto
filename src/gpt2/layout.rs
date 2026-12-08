@@ -188,7 +188,7 @@ impl Gpt2KvCache<'_> {
 mod tests {
     use super::*;
     use crate::arena::Arena;
-    use crate::tensor::ops::mul::matmul_nt::MatMulNtPackedNeon;
+    use crate::tensor::ops::matmul_nt::MatMulNtPackedNeon;
 
     const N_VOCAB: usize = 50257;
 
