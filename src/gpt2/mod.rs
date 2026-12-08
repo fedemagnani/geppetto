@@ -20,7 +20,7 @@ use weights::{Gpt2TransformerWeights, Gpt2Weights};
 use crate::arena::poison;
 use crate::gguf::GgufFile;
 use crate::tensor::layer::{get_rows, linear, norm};
-use crate::tensor::ops::mul::matmul_nt::MatMulNtPackedNeon;
+use crate::tensor::ops::matmul_nt::MatMulNtPackedNeon;
 use crate::tensor::{MatMulNtKernel, Shape, TensorView, TensorViewMut, add, gelu};
 
 /// Owns the GPT-2 model's hyperparameters and weights, hides the kernel's packed format, exposes `forward`.
