@@ -2,10 +2,11 @@
 
 use std::arch::aarch64::{vdupq_n_f32, vfmaq_f32, vld1q_f32};
 
+use super::assert_matmul_nt_shapes;
 use super::neon::sum_lanes;
-use super::{FLOATS_IN_VECTOR, assert_matmul_nt_shapes};
 
 use crate::arena::Arena;
+use crate::tensor::ops::FLOATS_IN_VECTOR;
 use crate::tensor::{MatMulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
 
 /// Computes matmul_nt over [`PackedPanels`] with a NEON `ROWS x VECS` tile, reading two sequential streams.
@@ -44,7 +45,7 @@ impl<const ROWS: usize, const VECS: usize> MatMulNtKernel for MatMulNtPackedNeon
 
 impl<const ROWS: usize, const VECS: usize> PackedPanels<ROWS, VECS> {
     /// Counts the floats of one interleaved chunk: `VECS` NEON vectors of one row.
-    const LANES: usize = FLOATS_IN_VECTOR * VECS;
+    const TOT_LANES: usize = FLOATS_IN_VECTOR * VECS;
 
     /// Packs an `[n, k]` weight into `ceil(n / ROWS)` panels, each row zero-padded to `k_pad`.
     fn pack(b: WeightTensor) -> PackedPanels<ROWS, VECS> {
@@ -58,11 +59,11 @@ impl<const ROWS: usize, const VECS: usize> PackedPanels<ROWS, VECS> {
         let n_panels = n.div_ceil(ROWS);
         let panel_len = ROWS * k_pad;
 
-        let lanes = Self::LANES;
+        let lanes = Self::TOT_LANES;
         let mut storage = Arena::new(n_panels * panel_len);
         let data = storage.floats_mut();
         for (dst_chunk, slot) in data.chunks_exact_mut(lanes).enumerate() {
-            // offset = dst_chunk * LANES = panel * panel_len + chunk * ROWS * LANES + row * LANES
+            // offset = dst_chunk * TOT_LANES = panel * panel_len + chunk * ROWS * TOT_LANES + row * TOT_LANES
             let offset = dst_chunk * lanes;
             let panel = offset / panel_len;
             let within_panel = offset % panel_len;
@@ -84,9 +85,9 @@ impl<const ROWS: usize, const VECS: usize> PackedPanels<ROWS, VECS> {
         PackedPanels { storage, n, k }
     }
 
-    /// Pads `k` to whole chunks: `ceil(k / LANES) * LANES`.
+    /// Pads `k` to whole chunks: `ceil(k / TOT_LANES) * TOT_LANES`.
     const fn padded_k(k: usize) -> usize {
-        k.next_multiple_of(Self::LANES)
+        k.next_multiple_of(Self::TOT_LANES)
     }
 
     /// Iterates the panels in order, each `ROWS * k_pad` floats.
@@ -138,7 +139,7 @@ fn matmul_nt_packed<const ROWS: usize, const VECS: usize>(
 #[inline(always)]
 fn panel_tile<const ROWS: usize, const VECS: usize>(a_pad: &[f32], panel: &[f32]) -> [f32; ROWS] {
     let k_pad = a_pad.len();
-    let lanes = PackedPanels::<ROWS, VECS>::LANES;
+    let lanes = PackedPanels::<ROWS, VECS>::TOT_LANES;
     assert_eq!(panel.len(), ROWS * k_pad);
     assert_eq!(k_pad % lanes, 0);
 

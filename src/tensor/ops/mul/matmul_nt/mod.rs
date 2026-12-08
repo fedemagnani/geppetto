@@ -9,7 +9,6 @@ mod tiled;
 mod tests;
 
 pub use dot::{
-    DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductAutoVec, DotProductNaive,
     MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtDot, MatMulNtNaive, matmul_nt_naive,
 };
 pub use neon::MatMulNtNeonTiled;
@@ -17,9 +16,6 @@ pub use packed::{MatMulNtPackedNeon, PackedPanels};
 pub use tiled::{MatMulNtTiled, MatMulNtTiledFma, MatMulNtTiledUnfused};
 
 use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};
-
-/// Counts the f32 lanes in one 128-bit NEON vector.
-const FLOATS_IN_VECTOR: usize = 4;
 
 /// Computes `out[i, j] = dot(a row i, b row j)` over a kernel-packed `[n, k]` weight: owns the pack format, hides blocking and SIMD, exposes pack, scratch sizing and matmul.
 pub trait MatMulNtKernel {
