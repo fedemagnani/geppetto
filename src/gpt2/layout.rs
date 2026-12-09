@@ -14,11 +14,9 @@ pub struct Gpt2Layout {
     // TODO: temporary until step 4.
     scores: usize,
     attn_out: usize,
-    // TODO: temporary until step 3.
-    ffn_up: usize,
     proj_out: usize,
     logits: usize,
-    linear_scratch: usize,
+    operator_scratch: usize,
     // persistent partition
     kv_cache: usize,
     n_ctx: usize,
@@ -26,16 +24,15 @@ pub struct Gpt2Layout {
 }
 
 impl Gpt2Layout {
-    /// Creates the layout, sizing every region from `hparams`, `n_vocab` and the `linear_scratch_len` the model's linears ask for.
-    pub fn new(hparams: &HParams, n_vocab: usize, linear_scratch_len: usize) -> Gpt2Layout {
+    /// Creates the layout, sizing every region from `hparams`, `n_vocab` and the `operator_scratch_len` the model's operators ask for.
+    pub fn new(hparams: &HParams, n_vocab: usize, operator_scratch_len: usize) -> Gpt2Layout {
         let n_ctx = hparams.n_ctx;
         let n_embd = hparams.n_embd;
         let embd_region = Arena::round_up(n_ctx * n_embd);
         let qkv = Arena::round_up(n_ctx * 3 * n_embd);
         let scores = Arena::round_up(n_ctx * n_ctx);
-        let ffn_up = Arena::round_up(n_ctx * hparams.n_ff);
         let logits = Arena::round_up(n_vocab);
-        let linear_scratch = Arena::round_up(linear_scratch_len);
+        let operator_scratch = Arena::round_up(operator_scratch_len);
         let kv_cache = Arena::round_up(hparams.n_layer * 2 * n_ctx * n_embd);
         Gpt2Layout {
             residual: embd_region,
@@ -43,10 +40,9 @@ impl Gpt2Layout {
             qkv,
             scores,
             attn_out: embd_region,
-            ffn_up,
             proj_out: embd_region,
             logits,
-            linear_scratch,
+            operator_scratch,
             kv_cache,
             n_ctx,
             n_embd,
@@ -67,20 +63,18 @@ impl Gpt2Layout {
         let (qkv, rest) = rest.split_at_mut(self.qkv);
         let (scores, rest) = rest.split_at_mut(self.scores);
         let (attn_out, rest) = rest.split_at_mut(self.attn_out);
-        let (ffn_up, rest) = rest.split_at_mut(self.ffn_up);
         let (proj_out, rest) = rest.split_at_mut(self.proj_out);
         let (logits, rest) = rest.split_at_mut(self.logits);
-        let (linear_scratch, kv_data) = rest.split_at_mut(self.linear_scratch);
+        let (operator_scratch, kv_data) = rest.split_at_mut(self.operator_scratch);
         let regions = Gpt2ScratchRegions {
             residual,
             norm_out,
             qkv,
             scores,
             attn_out,
-            ffn_up,
             proj_out,
             logits,
-            linear_scratch,
+            operator_scratch,
         };
         let kv_cache = Gpt2KvCache {
             data: kv_data,
@@ -97,10 +91,9 @@ impl Gpt2Layout {
             + self.qkv
             + self.scores
             + self.attn_out
-            + self.ffn_up
             + self.proj_out
             + self.logits
-            + self.linear_scratch
+            + self.operator_scratch
             + self.kv_cache
     }
 }
@@ -118,15 +111,12 @@ pub struct Gpt2ScratchRegions<'a> {
     pub scores: &'a mut [f32],
     /// `[n_ctx, n_embd]`; heads write strided column blocks.
     pub attn_out: &'a mut [f32],
-    // TODO: temporary until step 3.
-    /// `[n_ctx, n_ff]`; gelu applied in place.
-    pub ffn_up: &'a mut [f32],
-    /// `[n_ctx, n_embd]`; remounted for the attention and FFN-down projections.
+    /// `[n_ctx, n_embd]`; remounted for the attention projection and the feed-forward output.
     pub proj_out: &'a mut [f32],
     /// `[n_vocab]`, last token only; valid until the next forward call overwrites it.
     pub logits: &'a mut [f32],
-    /// Linear scratch, worst case over the model's linears; empty if none needs any.
-    pub linear_scratch: &'a mut [f32],
+    /// Operator scratch, worst case over the model's operators; holds the feed-forward hidden activations.
+    pub operator_scratch: &'a mut [f32],
 }
 
 /// Addresses the persistent partition as the single-sequence KV cache.
@@ -182,8 +172,8 @@ mod tests {
 
     #[test]
     fn regions_match_the_dataflow_table() {
-        let no_linear_scratch = 0;
-        let layout = Gpt2Layout::new(&small(), N_VOCAB, no_linear_scratch);
+        let no_operator_scratch = 0;
+        let layout = Gpt2Layout::new(&small(), N_VOCAB, no_operator_scratch);
         let mut arena = Arena::new(layout.total());
         let (regions, kv_cache) = layout.carve(&mut arena);
         let regions = [
@@ -193,7 +183,6 @@ mod tests {
             ("qkv", regions.qkv.len(), 1024 * 2304),
             ("scores", regions.scores.len(), 1024 * 1024),
             ("attn_out", regions.attn_out.len(), 1024 * 768),
-            ("ffn_up", regions.ffn_up.len(), 1024 * 3072),
             ("proj_out", regions.proj_out.len(), 1024 * 768),
             // n_vocab is not a multiple of 16: it rounds up
             ("logits", regions.logits.len(), 50272),
@@ -217,20 +206,19 @@ mod tests {
             n_layer: 2,
             eps: 1e-5,
         };
-        let odd_linear_scratch_len = 13;
-        let layout = Gpt2Layout::new(&odd_hparams, 11, odd_linear_scratch_len);
+        let odd_operator_scratch_len = 13;
+        let layout = Gpt2Layout::new(&odd_hparams, 11, odd_operator_scratch_len);
         let mut arena = Arena::new(layout.total());
         let (regions, kv_cache) = layout.carve(&mut arena);
-        let regions: [&[f32]; 10] = [
+        let regions: [&[f32]; 9] = [
             regions.residual,
             regions.norm_out,
             regions.qkv,
             regions.scores,
             regions.attn_out,
-            regions.ffn_up,
             regions.proj_out,
             regions.logits,
-            regions.linear_scratch,
+            regions.operator_scratch,
             kv_cache.data,
         ];
         for (region_index, region) in regions.iter().enumerate() {

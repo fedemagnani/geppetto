@@ -3,6 +3,7 @@
 mod activation;
 mod dtype;
 mod error;
+pub mod ffn;
 pub mod layer;
 pub mod linear;
 pub mod ops;
@@ -13,7 +14,7 @@ mod weight;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
 
-pub use activation::{gelu, softmax_causal};
+pub use activation::softmax_causal;
 pub use dtype::DType;
 pub use error::TensorError;
 pub use ops::mul::matmul_nt::{MatMulNt, matmul_nt_naive};

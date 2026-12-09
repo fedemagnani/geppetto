@@ -1,7 +1,5 @@
-//! Provides in-place activation functions over views: `gelu` and `softmax_causal`.
+//! Provides the in-place causal softmax over views.
 
-mod gelu;
 mod softmax;
 
-pub use gelu::gelu;
 pub use softmax::softmax_causal;

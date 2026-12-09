@@ -62,7 +62,7 @@ pub fn assert_close(a: &[f32], b: &[f32], tol: f32, invariant: impl std::fmt::Di
     }
 }
 
-/// Binds raw values as an `[n, k]` weight tensor, the way a GGUF weight reaches `Linear::new`.
+/// Binds raw values as an `[n, k]` weight tensor, the way a GGUF weight reaches `Linear::bind`.
 pub fn weight_tensor(values: &[f32], n: usize, k: usize) -> WeightTensor {
     let raw: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
     let bytes = Bytes::from(raw);

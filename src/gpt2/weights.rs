@@ -1,22 +1,22 @@
 use crate::gguf::{GgufError, GgufFile};
-use crate::gpt2::{HParams, ModelError};
+use crate::gpt2::{Gpt2Operators, HParams, ModelError};
+use crate::tensor::ffn::Ffn;
 use crate::tensor::linear::Linear;
 use crate::tensor::{Shape, WeightTensor};
 
-/// Holds one transformer block's weights, the four linear ones bound with their biases into `L`.
-pub struct Gpt2TransformerWeights<L: Linear> {
+/// Holds one transformer block's weights, the projections and the feed-forward block bound into the operators of `O`.
+pub struct Gpt2TransformerWeights<O: Gpt2Operators> {
     pub attn_norm_w: WeightTensor,
     pub attn_norm_b: WeightTensor,
-    pub attn_qkv: L,
-    pub attn_out: L,
+    pub attn_qkv: O::Linear,
+    pub attn_out: O::Linear,
     pub ffn_norm_w: WeightTensor,
     pub ffn_norm_b: WeightTensor,
-    pub ffn_up: L,
-    pub ffn_down: L,
+    pub ffn: O::Ffn,
 }
 
-/// Holds all GPT-2 weights, every linear one bound into `L`.
-pub struct Gpt2Weights<L: Linear> {
+/// Holds all GPT-2 weights, every non-norm, non-embedding one bound into the operators of `O`.
+pub struct Gpt2Weights<O: Gpt2Operators> {
     /// Token embeddings `[n_vocab, n_embd]`, kept raw for the row lookup.
     pub token_embd: WeightTensor,
     /// Positional embeddings `[n_ctx, n_embd]`, added to the token embeddings.
@@ -24,17 +24,17 @@ pub struct Gpt2Weights<L: Linear> {
     pub output_norm_w: WeightTensor,
     pub output_norm_b: WeightTensor,
     /// Bias-free unembedding `[n_vocab, n_embd]`, tied to `token_embd` when the file omits `output.weight`.
-    pub output: L,
+    pub output: O::Linear,
     /// Transformer blocks, in evaluation order.
-    pub layers: Vec<Gpt2TransformerWeights<L>>,
+    pub layers: Vec<Gpt2TransformerWeights<O>>,
 }
 
 const TOKEN_EMBD: &str = "token_embd.weight";
 
-impl<L: Linear> Gpt2Weights<L> {
-    /// Loads all weights from a GGUF file, binding the linear ones into `L`.
+impl<O: Gpt2Operators> Gpt2Weights<O> {
+    /// Loads all weights from a GGUF file, binding the projections and feed-forward blocks into the operators of `O`.
     #[hotpath::measure]
-    pub fn from_gguf(file: &GgufFile, hparams: &HParams) -> Result<Gpt2Weights<L>, ModelError> {
+    pub fn from_gguf(file: &GgufFile, hparams: &HParams) -> Result<Gpt2Weights<O>, ModelError> {
         let n_embd = hparams.n_embd;
         let n_ff = hparams.n_ff;
 
@@ -52,7 +52,7 @@ impl<L: Linear> Gpt2Weights<L> {
             Some(_output_info) => load_weight(file, "output.weight", n_vocab, n_embd)?,
             None => token_embd.clone(),
         };
-        let output = L::bind(output, None);
+        let output = O::Linear::bind(output, None);
 
         let mut layers = Vec::with_capacity(hparams.n_layer);
         for layer_index in 0..hparams.n_layer {
@@ -72,10 +72,9 @@ impl<L: Linear> Gpt2Weights<L> {
             let ffn_up_b = load_block_weight("ffn_up.bias", 1, n_ff)?;
             let ffn_down_w = load_block_weight("ffn_down.weight", n_embd, n_ff)?;
             let ffn_down_b = load_block_weight("ffn_down.bias", 1, n_embd)?;
-            let attn_qkv = L::bind(attn_qkv_w, Some(attn_qkv_b));
-            let attn_out = L::bind(attn_out_w, Some(attn_out_b));
-            let ffn_up = L::bind(ffn_up_w, Some(ffn_up_b));
-            let ffn_down = L::bind(ffn_down_w, Some(ffn_down_b));
+            let attn_qkv = O::Linear::bind(attn_qkv_w, Some(attn_qkv_b));
+            let attn_out = O::Linear::bind(attn_out_w, Some(attn_out_b));
+            let ffn = O::Ffn::bind(ffn_up_w, ffn_up_b, ffn_down_w, ffn_down_b);
             let layer = Gpt2TransformerWeights {
                 attn_norm_w,
                 attn_norm_b,
@@ -83,8 +82,7 @@ impl<L: Linear> Gpt2Weights<L> {
                 attn_out,
                 ffn_norm_w,
                 ffn_norm_b,
-                ffn_up,
-                ffn_down,
+                ffn,
             };
             layers.push(layer);
         }
@@ -99,20 +97,17 @@ impl<L: Linear> Gpt2Weights<L> {
         })
     }
 
-    /// Returns the most scratch any bound linear asks for: `n_ctx` rows per block linear, one row for the last-position unembed.
-    pub fn max_linear_scratch_len(&self, n_ctx: usize) -> usize {
+    /// Returns the most scratch any bound operator asks for: `n_ctx` rows per block operator, one row for the last-position unembed.
+    pub fn max_operator_scratch_len(&self, n_ctx: usize) -> usize {
         let unembed_scratch_len = self.output.scratch_len(1);
-        let block_linears = self.layers.iter().flat_map(|layer| {
+        let block_scratch_lens = self.layers.iter().flat_map(|layer| {
             [
-                &layer.attn_qkv,
-                &layer.attn_out,
-                &layer.ffn_up,
-                &layer.ffn_down,
+                layer.attn_qkv.scratch_len(n_ctx),
+                layer.attn_out.scratch_len(n_ctx),
+                layer.ffn.scratch_len(n_ctx),
             ]
         });
-        block_linears
-            .map(|linear| linear.scratch_len(n_ctx))
-            .fold(unembed_scratch_len, usize::max)
+        block_scratch_lens.fold(unembed_scratch_len, usize::max)
     }
 
     /// Returns the vocabulary size, the token embedding's row count.

@@ -12,9 +12,9 @@ pub struct Gpt2State {
 }
 
 impl Gpt2State {
-    /// Creates a state sized for `hparams`, `n_vocab` logits and `linear_scratch_len` floats of linear scratch.
-    pub(crate) fn new(hparams: HParams, n_vocab: usize, linear_scratch_len: usize) -> Gpt2State {
-        let layout = Gpt2Layout::new(&hparams, n_vocab, linear_scratch_len);
+    /// Creates a state sized for `hparams`, `n_vocab` logits and `operator_scratch_len` floats of operator scratch.
+    pub(crate) fn new(hparams: HParams, n_vocab: usize, operator_scratch_len: usize) -> Gpt2State {
+        let layout = Gpt2Layout::new(&hparams, n_vocab, operator_scratch_len);
         let arena = Arena::new(layout.total());
         Gpt2State {
             layout,

@@ -4,6 +4,7 @@ mod attention;
 mod error;
 mod hparams;
 mod layout;
+mod operators;
 mod state;
 mod weights;
 
@@ -14,24 +15,26 @@ use attention::multi_head_attention;
 pub use error::ModelError;
 pub use hparams::HParams;
 use layout::{Gpt2KvCache, Gpt2ScratchRegions};
+pub use operators::{CpuPacked, Gpt2Operators};
 pub use state::Gpt2State;
 use weights::{Gpt2TransformerWeights, Gpt2Weights};
 
 use crate::arena::poison;
 use crate::gguf::GgufFile;
+use crate::tensor::ffn::Ffn;
 use crate::tensor::layer::{get_rows, norm};
-use crate::tensor::linear::{Linear, LinearPackedNeon};
-use crate::tensor::{Shape, TensorView, TensorViewMut, add, gelu};
+use crate::tensor::linear::Linear;
+use crate::tensor::{Shape, TensorView, TensorViewMut, add};
 
 /// Owns the GPT-2 model's hyperparameters and weights, hides the forward dataflow, exposes `forward`.
-pub struct Gpt2Model<L: Linear = LinearPackedNeon> {
+pub struct Gpt2Model<O: Gpt2Operators = CpuPacked> {
     hparams: HParams,
-    weights: Gpt2Weights<L>,
+    weights: Gpt2Weights<O>,
 }
 
-impl<L: Linear> Gpt2Model<L> {
-    /// Loads the model from a GGUF file, binding its linear weights into `L`.
-    pub fn from_gguf(file: &GgufFile) -> Result<Gpt2Model<L>, ModelError> {
+impl<O: Gpt2Operators> Gpt2Model<O> {
+    /// Loads the model from a GGUF file, binding its weights into the operators of `O`.
+    pub fn from_gguf(file: &GgufFile) -> Result<Gpt2Model<O>, ModelError> {
         let hparams = HParams::from_gguf(file)?;
         let weights = Gpt2Weights::from_gguf(file, &hparams)?;
         Ok(Gpt2Model { hparams, weights })
@@ -41,8 +44,8 @@ impl<L: Linear> Gpt2Model<L> {
     pub fn new_state(&self) -> Gpt2State {
         let n_vocab = self.weights.n_vocab();
         let n_ctx = self.hparams.n_ctx;
-        let linear_scratch_len = self.weights.max_linear_scratch_len(n_ctx);
-        Gpt2State::new(self.hparams, n_vocab, linear_scratch_len)
+        let operator_scratch_len = self.weights.max_operator_scratch_len(n_ctx);
+        Gpt2State::new(self.hparams, n_vocab, operator_scratch_len)
     }
 
     /// Forwards `tokens` on top of the state's cached positions, returning the last position's logits.
@@ -124,7 +127,7 @@ impl<L: Linear> Gpt2Model<L> {
         let logits_out = prefix_mut(regions.logits, 1, n_vocab);
         weights
             .output
-            .eval(normed_last_residual, logits_out, regions.linear_scratch);
+            .eval(normed_last_residual, logits_out, regions.operator_scratch);
 
         let logits: &'s [f32] = regions.logits;
         let logits = &logits[..n_vocab];
@@ -138,7 +141,7 @@ impl<L: Linear> Gpt2Model<L> {
     /// Forwards one transformer block in place on the residual stream, appending its new keys and values to the cache.
     fn forward_block(
         &self,
-        layer: &Gpt2TransformerWeights<L>,
+        layer: &Gpt2TransformerWeights<O>,
         layer_index: usize,
         regions: &mut Gpt2ScratchRegions<'_>,
         kv_cache: &mut Gpt2KvCache<'_>,
@@ -166,7 +169,7 @@ impl<L: Linear> Gpt2Model<L> {
         poison(regions.qkv);
         let normed_residual = prefix(regions.norm_out, n_new, n_embd);
         let qkv_out = prefix_mut(regions.qkv, n_new, qkv_width);
-        let scratch = &mut *regions.linear_scratch;
+        let scratch = &mut *regions.operator_scratch;
         layer.attn_qkv.eval(normed_residual, qkv_out, scratch);
 
         let qkv = prefix(regions.qkv, n_new, qkv_width);
@@ -195,7 +198,7 @@ impl<L: Linear> Gpt2Model<L> {
         poison(regions.proj_out);
         let attn_out = prefix(regions.attn_out, n_new, n_embd);
         let attn_proj = prefix_mut(regions.proj_out, n_new, n_embd);
-        let scratch = &mut *regions.linear_scratch;
+        let scratch = &mut *regions.operator_scratch;
         layer.attn_out.eval(attn_out, attn_proj, scratch);
 
         let residual = prefix_mut(regions.residual, n_new, n_embd);
@@ -215,23 +218,15 @@ impl<L: Linear> Gpt2Model<L> {
             normed_residual,
         );
 
-        poison(regions.ffn_up);
-        let normed_residual = prefix(regions.norm_out, n_new, n_embd);
-        let mut ffn_up = prefix_mut(regions.ffn_up, n_new, hparams.n_ff);
-        let ffn_up_out = ffn_up.reborrow();
-        let scratch = &mut *regions.linear_scratch;
-        layer.ffn_up.eval(normed_residual, ffn_up_out, scratch);
-        gelu(ffn_up);
-
         poison(regions.proj_out);
-        let ffn_up = prefix(regions.ffn_up, n_new, hparams.n_ff);
-        let ffn_down = prefix_mut(regions.proj_out, n_new, n_embd);
-        let scratch = &mut *regions.linear_scratch;
-        layer.ffn_down.eval(ffn_up, ffn_down, scratch);
+        let normed_residual = prefix(regions.norm_out, n_new, n_embd);
+        let ffn_out = prefix_mut(regions.proj_out, n_new, n_embd);
+        let scratch = &mut *regions.operator_scratch;
+        layer.ffn.eval(normed_residual, ffn_out, scratch);
 
         let residual = prefix_mut(regions.residual, n_new, n_embd);
-        let ffn_down = prefix(regions.proj_out, n_new, n_embd);
-        add(residual, ffn_down);
+        let ffn_out = prefix(regions.proj_out, n_new, n_embd);
+        add(residual, ffn_out);
     }
 
     pub fn hparams(&self) -> &HParams {
