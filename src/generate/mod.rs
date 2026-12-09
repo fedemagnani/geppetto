@@ -13,12 +13,12 @@ pub use stream::Utf8Stream;
 
 use crate::gpt2::{Gpt2Model, Gpt2State};
 use crate::sampling::Sampler;
-use crate::tensor::MatMulNtKernel;
+use crate::tensor::linear::Linear;
 use crate::tokenizer::TokenId;
 
 /// Generates one sequence: owns its state and sampler, hides prefill vs decode, exposes the next token.
-pub struct Generator<'a, S: Sampler, K: MatMulNtKernel> {
-    model: &'a Gpt2Model<K>,
+pub struct Generator<'a, S: Sampler, L: Linear> {
+    model: &'a Gpt2Model<L>,
     sampler: S,
     state: Gpt2State,
     config: GenerationConfig,
@@ -27,14 +27,14 @@ pub struct Generator<'a, S: Sampler, K: MatMulNtKernel> {
     n_generated: usize,
 }
 
-impl<'a, S: Sampler, K: MatMulNtKernel> Generator<'a, S, K> {
+impl<'a, S: Sampler, L: Linear> Generator<'a, S, L> {
     /// Creates a generator over `prompt`, rejecting prompts that are empty or longer than `n_ctx`.
     pub fn new(
-        model: &'a Gpt2Model<K>,
+        model: &'a Gpt2Model<L>,
         sampler: S,
         config: GenerationConfig,
         prompt: &[TokenId],
-    ) -> Result<Generator<'a, S, K>, GenerateError> {
+    ) -> Result<Generator<'a, S, L>, GenerateError> {
         let is_prompt_empty = prompt.is_empty();
         if is_prompt_empty {
             return Err(GenerateError::EmptyPrompt);
@@ -100,7 +100,7 @@ impl<'a, S: Sampler, K: MatMulNtKernel> Generator<'a, S, K> {
 }
 
 /// Yields sampled tokens until [`Generator::stop_reason`] is set; stop at the first `Err`, as the state is left mid-step.
-impl<S: Sampler, K: MatMulNtKernel> Iterator for Generator<'_, S, K> {
+impl<S: Sampler, L: Linear> Iterator for Generator<'_, S, L> {
     type Item = Result<TokenId, GenerateError>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -120,7 +120,7 @@ impl<S: Sampler, K: MatMulNtKernel> Iterator for Generator<'_, S, K> {
     }
 }
 
-impl<S: Sampler, K: MatMulNtKernel> FusedIterator for Generator<'_, S, K> {}
+impl<S: Sampler, L: Linear> FusedIterator for Generator<'_, S, L> {}
 
 /// Configures when generation stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

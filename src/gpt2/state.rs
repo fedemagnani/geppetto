@@ -3,7 +3,6 @@
 use crate::arena::Arena;
 use crate::gpt2::HParams;
 use crate::gpt2::layout::{Gpt2KvCache, Gpt2Layout, Gpt2ScratchRegions};
-use crate::tensor::MatMulNtKernel;
 
 /// Owns one sequence's arena and cached position count, hides the arena layout, exposes per-pass regions.
 pub struct Gpt2State {
@@ -13,10 +12,9 @@ pub struct Gpt2State {
 }
 
 impl Gpt2State {
-    // TODO: the `K` generic is temporary until step 2.
-    /// Creates a state sized for `hparams`, `n_vocab` logits and the matmul scratch `K` asks for.
-    pub fn new<K: MatMulNtKernel>(hparams: HParams, n_vocab: usize) -> Gpt2State {
-        let layout = Gpt2Layout::new::<K>(&hparams, n_vocab);
+    /// Creates a state sized for `hparams`, `n_vocab` logits and `linear_scratch_len` floats of linear scratch.
+    pub(crate) fn new(hparams: HParams, n_vocab: usize, linear_scratch_len: usize) -> Gpt2State {
+        let layout = Gpt2Layout::new(&hparams, n_vocab, linear_scratch_len);
         let arena = Arena::new(layout.total());
         Gpt2State {
             layout,

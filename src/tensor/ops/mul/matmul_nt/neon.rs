@@ -6,7 +6,7 @@ use super::assert_matmul_nt_shapes;
 use crate::tensor::ops::FLOATS_IN_VECTOR;
 use crate::tensor::ops::dot::{DotProduct, DotProductAutoVec};
 use crate::tensor::ops::mul_add::Fma;
-use crate::tensor::{MatMulNt, MatMulNtKernel, TensorView, TensorViewMut, WeightTensor};
+use crate::tensor::{MatMulNt, TensorView, TensorViewMut};
 
 /// Computes matmul_nt NEON-tiled: `ROWS` weight rows x `VECS` fused accumulator vectors per tile, `(ROWS + 1) * VECS <= 32`.
 #[derive(Debug, Default, Clone, Copy)]
@@ -15,24 +15,6 @@ pub struct MatMulNtNeonTiled<const ROWS: usize = 4, const VECS: usize = 4>;
 impl<const ROWS: usize, const VECS: usize> MatMulNt for MatMulNtNeonTiled<ROWS, VECS> {
     fn matmul_nt(a: TensorView, b: TensorView, out: TensorViewMut) {
         matmul_nt_neon::<ROWS, VECS>(a, b, out);
-    }
-}
-
-// TODO: temporary until step 2.
-impl<const ROWS: usize, const VECS: usize> MatMulNtKernel for MatMulNtNeonTiled<ROWS, VECS> {
-    type Weights = WeightTensor;
-
-    fn pack(b: WeightTensor) -> WeightTensor {
-        b
-    }
-
-    fn scratch_len(_m: usize, _k: usize, _n: usize) -> usize {
-        0
-    }
-
-    fn matmul_nt(a: TensorView, b: &WeightTensor, out: TensorViewMut, _scratch: &mut [f32]) {
-        let b_view = b.view();
-        matmul_nt_neon::<ROWS, VECS>(a, b_view, out);
     }
 }
 
@@ -119,7 +101,7 @@ fn tile<const ROWS: usize, const VECS: usize>(
 
 /// Sums every lane of `VECS` accumulator vectors into one f32.
 #[inline(always)]
-pub(super) fn sum_lanes<const VECS: usize>(vectors: [float32x4_t; VECS]) -> f32 {
+fn sum_lanes<const VECS: usize>(vectors: [float32x4_t; VECS]) -> f32 {
     // SAFETY: NEON is baseline on aarch64 and these intrinsics touch no memory.
     unsafe {
         let mut vec_sum = vectors[0];

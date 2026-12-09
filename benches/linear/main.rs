@@ -7,7 +7,7 @@ mod workload;
 use std::time::Duration;
 
 use geppetto::bench::SampleBudget;
-use geppetto::tensor::layer::{Linear, LinearMatMulNt, LinearPackedNeon};
+use geppetto::tensor::linear::{Linear, LinearMatMulNt, LinearPackedNeon};
 use geppetto::tensor::ops::mul::matmul_nt::{
     MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtNaive, MatMulNtNeonTiled, MatMulNtTiledFma,
     MatMulNtTiledUnfused,

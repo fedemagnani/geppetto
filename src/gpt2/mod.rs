@@ -19,19 +19,19 @@ use weights::{Gpt2TransformerWeights, Gpt2Weights};
 
 use crate::arena::poison;
 use crate::gguf::GgufFile;
-use crate::tensor::layer::{get_rows, linear, norm};
-use crate::tensor::ops::mul::matmul_nt::MatMulNtPackedNeon;
-use crate::tensor::{MatMulNtKernel, Shape, TensorView, TensorViewMut, add, gelu};
+use crate::tensor::layer::{get_rows, norm};
+use crate::tensor::linear::{Linear, LinearPackedNeon};
+use crate::tensor::{Shape, TensorView, TensorViewMut, add, gelu};
 
-/// Owns the GPT-2 model's hyperparameters and weights, hides the kernel's packed format, exposes `forward`.
-pub struct Gpt2Model<K: MatMulNtKernel = MatMulNtPackedNeon> {
+/// Owns the GPT-2 model's hyperparameters and weights, hides the forward dataflow, exposes `forward`.
+pub struct Gpt2Model<L: Linear = LinearPackedNeon> {
     hparams: HParams,
-    weights: Gpt2Weights<K>,
+    weights: Gpt2Weights<L>,
 }
 
-impl<K: MatMulNtKernel> Gpt2Model<K> {
-    /// Loads the model from a GGUF file, packing its linear weights through `K`.
-    pub fn from_gguf(file: &GgufFile) -> Result<Gpt2Model<K>, ModelError> {
+impl<L: Linear> Gpt2Model<L> {
+    /// Loads the model from a GGUF file, binding its linear weights into `L`.
+    pub fn from_gguf(file: &GgufFile) -> Result<Gpt2Model<L>, ModelError> {
         let hparams = HParams::from_gguf(file)?;
         let weights = Gpt2Weights::from_gguf(file, &hparams)?;
         Ok(Gpt2Model { hparams, weights })
@@ -40,7 +40,9 @@ impl<K: MatMulNtKernel> Gpt2Model<K> {
     /// Creates a fresh inference state (arena + KV cache) sized for this model.
     pub fn new_state(&self) -> Gpt2State {
         let n_vocab = self.weights.n_vocab();
-        Gpt2State::new::<K>(self.hparams, n_vocab)
+        let n_ctx = self.hparams.n_ctx;
+        let linear_scratch_len = self.weights.max_linear_scratch_len(n_ctx);
+        Gpt2State::new(self.hparams, n_vocab, linear_scratch_len)
     }
 
     /// Forwards `tokens` on top of the state's cached positions, returning the last position's logits.
@@ -120,12 +122,9 @@ impl<K: MatMulNtKernel> Gpt2Model<K> {
 
         let normed_last_residual = prefix(regions.norm_out, 1, n_embd);
         let logits_out = prefix_mut(regions.logits, 1, n_vocab);
-        K::matmul_nt(
-            normed_last_residual,
-            &weights.output,
-            logits_out,
-            regions.matmul_kernel_scratch,
-        );
+        weights
+            .output
+            .eval(normed_last_residual, logits_out, regions.linear_scratch);
 
         let logits: &'s [f32] = regions.logits;
         let logits = &logits[..n_vocab];
@@ -139,7 +138,7 @@ impl<K: MatMulNtKernel> Gpt2Model<K> {
     /// Forwards one transformer block in place on the residual stream, appending its new keys and values to the cache.
     fn forward_block(
         &self,
-        layer: &Gpt2TransformerWeights<K>,
+        layer: &Gpt2TransformerWeights<L>,
         layer_index: usize,
         regions: &mut Gpt2ScratchRegions<'_>,
         kv_cache: &mut Gpt2KvCache<'_>,
@@ -167,15 +166,8 @@ impl<K: MatMulNtKernel> Gpt2Model<K> {
         poison(regions.qkv);
         let normed_residual = prefix(regions.norm_out, n_new, n_embd);
         let qkv_out = prefix_mut(regions.qkv, n_new, qkv_width);
-        let attn_qkv_b = layer.attn_qkv_b.view();
-        let scratch = &mut *regions.matmul_kernel_scratch;
-        linear::<K>(
-            normed_residual,
-            &layer.attn_qkv_w,
-            attn_qkv_b,
-            qkv_out,
-            scratch,
-        );
+        let scratch = &mut *regions.linear_scratch;
+        layer.attn_qkv.eval(normed_residual, qkv_out, scratch);
 
         let qkv = prefix(regions.qkv, n_new, qkv_width);
         for new_index in 0..n_new {
@@ -203,9 +195,8 @@ impl<K: MatMulNtKernel> Gpt2Model<K> {
         poison(regions.proj_out);
         let attn_out = prefix(regions.attn_out, n_new, n_embd);
         let attn_proj = prefix_mut(regions.proj_out, n_new, n_embd);
-        let attn_out_b = layer.attn_out_b.view();
-        let scratch = &mut *regions.matmul_kernel_scratch;
-        linear::<K>(attn_out, &layer.attn_out_w, attn_out_b, attn_proj, scratch);
+        let scratch = &mut *regions.linear_scratch;
+        layer.attn_out.eval(attn_out, attn_proj, scratch);
 
         let residual = prefix_mut(regions.residual, n_new, n_embd);
         let attn_proj = prefix(regions.proj_out, n_new, n_embd);
@@ -227,23 +218,16 @@ impl<K: MatMulNtKernel> Gpt2Model<K> {
         poison(regions.ffn_up);
         let normed_residual = prefix(regions.norm_out, n_new, n_embd);
         let mut ffn_up = prefix_mut(regions.ffn_up, n_new, hparams.n_ff);
-        let ffn_up_b = layer.ffn_up_b.view();
-        let scratch = &mut *regions.matmul_kernel_scratch;
-        linear::<K>(
-            normed_residual,
-            &layer.ffn_up_w,
-            ffn_up_b,
-            ffn_up.reborrow(),
-            scratch,
-        );
+        let ffn_up_out = ffn_up.reborrow();
+        let scratch = &mut *regions.linear_scratch;
+        layer.ffn_up.eval(normed_residual, ffn_up_out, scratch);
         gelu(ffn_up);
 
         poison(regions.proj_out);
         let ffn_up = prefix(regions.ffn_up, n_new, hparams.n_ff);
         let ffn_down = prefix_mut(regions.proj_out, n_new, n_embd);
-        let ffn_down_b = layer.ffn_down_b.view();
-        let scratch = &mut *regions.matmul_kernel_scratch;
-        linear::<K>(ffn_up, &layer.ffn_down_w, ffn_down_b, ffn_down, scratch);
+        let scratch = &mut *regions.linear_scratch;
+        layer.ffn_down.eval(ffn_up, ffn_down, scratch);
 
         let residual = prefix_mut(regions.residual, n_new, n_embd);
         let ffn_down = prefix(regions.proj_out, n_new, n_embd);

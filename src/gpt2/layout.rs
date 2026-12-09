@@ -2,7 +2,7 @@
 
 use crate::arena::Arena;
 use crate::gpt2::HParams;
-use crate::tensor::{MatMulNtKernel, Shape, TensorView};
+use crate::tensor::{Shape, TensorView};
 
 /// Holds the arena layout: each region's size in floats, pre-rounded, in carve order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub struct Gpt2Layout {
     ffn_up: usize,
     proj_out: usize,
     logits: usize,
-    matmul_kernel_scratch: usize,
+    linear_scratch: usize,
     // persistent partition
     kv_cache: usize,
     n_ctx: usize,
@@ -26,18 +26,16 @@ pub struct Gpt2Layout {
 }
 
 impl Gpt2Layout {
-    // TODO: the `K` generic is temporary until step 2.
-    /// Creates the layout, sizing every region from `hparams`, `n_vocab` and the scratch `K` asks for.
-    pub fn new<K: MatMulNtKernel>(hparams: &HParams, n_vocab: usize) -> Gpt2Layout {
+    /// Creates the layout, sizing every region from `hparams`, `n_vocab` and the `linear_scratch_len` the model's linears ask for.
+    pub fn new(hparams: &HParams, n_vocab: usize, linear_scratch_len: usize) -> Gpt2Layout {
         let n_ctx = hparams.n_ctx;
         let n_embd = hparams.n_embd;
-        let kernel_scratch_len = max_matmul_kernel_scratch_len::<K>(hparams, n_vocab);
         let embd_region = Arena::round_up(n_ctx * n_embd);
         let qkv = Arena::round_up(n_ctx * 3 * n_embd);
         let scores = Arena::round_up(n_ctx * n_ctx);
         let ffn_up = Arena::round_up(n_ctx * hparams.n_ff);
         let logits = Arena::round_up(n_vocab);
-        let matmul_kernel_scratch = Arena::round_up(kernel_scratch_len);
+        let linear_scratch = Arena::round_up(linear_scratch_len);
         let kv_cache = Arena::round_up(hparams.n_layer * 2 * n_ctx * n_embd);
         Gpt2Layout {
             residual: embd_region,
@@ -48,7 +46,7 @@ impl Gpt2Layout {
             ffn_up,
             proj_out: embd_region,
             logits,
-            matmul_kernel_scratch,
+            linear_scratch,
             kv_cache,
             n_ctx,
             n_embd,
@@ -72,7 +70,7 @@ impl Gpt2Layout {
         let (ffn_up, rest) = rest.split_at_mut(self.ffn_up);
         let (proj_out, rest) = rest.split_at_mut(self.proj_out);
         let (logits, rest) = rest.split_at_mut(self.logits);
-        let (matmul_kernel_scratch, kv_data) = rest.split_at_mut(self.matmul_kernel_scratch);
+        let (linear_scratch, kv_data) = rest.split_at_mut(self.linear_scratch);
         let regions = Gpt2ScratchRegions {
             residual,
             norm_out,
@@ -82,7 +80,7 @@ impl Gpt2Layout {
             ffn_up,
             proj_out,
             logits,
-            matmul_kernel_scratch,
+            linear_scratch,
         };
         let kv_cache = Gpt2KvCache {
             data: kv_data,
@@ -102,24 +100,9 @@ impl Gpt2Layout {
             + self.ffn_up
             + self.proj_out
             + self.logits
-            + self.matmul_kernel_scratch
+            + self.linear_scratch
             + self.kv_cache
     }
-}
-
-// TODO: temporary until step 2.
-/// Returns the most scratch `K` asks for over the forward pass's five weight matmuls.
-fn max_matmul_kernel_scratch_len<K: MatMulNtKernel>(hparams: &HParams, n_vocab: usize) -> usize {
-    let (n_ctx, n_embd, n_ff) = (hparams.n_ctx, hparams.n_embd, hparams.n_ff);
-    let qkv = (n_ctx, n_embd, 3 * n_embd);
-    let attn_out = (n_ctx, n_embd, n_embd);
-    let ffn_up = (n_ctx, n_embd, n_ff);
-    let ffn_down = (n_ctx, n_ff, n_embd);
-    let last_position_logits = (1, n_embd, n_vocab);
-    [qkv, attn_out, ffn_up, ffn_down, last_position_logits]
-        .into_iter()
-        .map(|(m, k, n)| K::scratch_len(m, k, n))
-        .fold(0, usize::max)
 }
 
 /// Holds the scratch partition's named worst-case regions; each pass mounts regions over their active prefixes.
@@ -142,8 +125,8 @@ pub struct Gpt2ScratchRegions<'a> {
     pub proj_out: &'a mut [f32],
     /// `[n_vocab]`, last token only; valid until the next forward call overwrites it.
     pub logits: &'a mut [f32],
-    /// Matmul-kernel scratch, worst case over the five weight matmuls; empty if the kernel needs none.
-    pub matmul_kernel_scratch: &'a mut [f32],
+    /// Linear scratch, worst case over the model's linears; empty if none needs any.
+    pub linear_scratch: &'a mut [f32],
 }
 
 /// Addresses the persistent partition as the single-sequence KV cache.
@@ -194,13 +177,13 @@ impl Gpt2KvCache<'_> {
 mod tests {
     use super::*;
     use crate::arena::Arena;
-    use crate::tensor::ops::mul::matmul_nt::MatMulNtPackedNeon;
 
     const N_VOCAB: usize = 50257;
 
     #[test]
     fn regions_match_the_dataflow_table() {
-        let layout = Gpt2Layout::new::<MatMulNtPackedNeon>(&small(), N_VOCAB);
+        let no_linear_scratch = 0;
+        let layout = Gpt2Layout::new(&small(), N_VOCAB, no_linear_scratch);
         let mut arena = Arena::new(layout.total());
         let (regions, kv_cache) = layout.carve(&mut arena);
         let regions = [
@@ -214,12 +197,6 @@ mod tests {
             ("proj_out", regions.proj_out.len(), 1024 * 768),
             // n_vocab is not a multiple of 16: it rounds up
             ("logits", regions.logits.len(), 50272),
-            // the packed kernel pads one activation copy, widest at ffn_down's k = n_ff
-            (
-                "matmul_kernel_scratch",
-                regions.matmul_kernel_scratch.len(),
-                1024 * 3072,
-            ),
         ];
         for (name, actual_len, expected_len) in regions {
             assert_eq!(
@@ -240,7 +217,8 @@ mod tests {
             n_layer: 2,
             eps: 1e-5,
         };
-        let layout = Gpt2Layout::new::<MatMulNtPackedNeon>(&odd_hparams, 11);
+        let odd_linear_scratch_len = 13;
+        let layout = Gpt2Layout::new(&odd_hparams, 11, odd_linear_scratch_len);
         let mut arena = Arena::new(layout.total());
         let (regions, kv_cache) = layout.carve(&mut arena);
         let regions: [&[f32]; 10] = [
@@ -252,7 +230,7 @@ mod tests {
             regions.ffn_up,
             regions.proj_out,
             regions.logits,
-            regions.matmul_kernel_scratch,
+            regions.linear_scratch,
             kv_cache.data,
         ];
         for (region_index, region) in regions.iter().enumerate() {

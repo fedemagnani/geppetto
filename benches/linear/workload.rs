@@ -3,7 +3,7 @@
 use std::hint::black_box;
 
 use geppetto::bench::{SampleBudget, Samples};
-use geppetto::tensor::layer::Linear;
+use geppetto::tensor::linear::Linear;
 use geppetto::tensor::test::{Rng, weight_tensor};
 use geppetto::tensor::{Shape, TensorView, TensorViewMut};
 
