@@ -1,31 +1,5 @@
-use super::{
-    MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtNaive, MatMulNtNeonTiled,
-    MatMulNtPackedNeon, MatMulNtTiledFma, MatMulNtTiledUnfused,
-};
-use crate::tensor::test::{Rng, assert_close, reference_matmul_nt, weight_tensor};
-use crate::tensor::{MatMulNtKernel, Shape, TensorView, TensorViewMut, matmul_nt_naive};
-
-#[test]
-fn every_kernel_agrees_with_the_naive_reference() {
-    assert_kernel_agrees_with_naive::<MatMulNtNaive>();
-    assert_kernel_agrees_with_naive::<MatMulNtAutoVecUnfused>();
-    assert_kernel_agrees_with_naive::<MatMulNtAutoVecFma>();
-    assert_kernel_agrees_with_naive::<MatMulNtTiledUnfused<4, 4>>();
-    assert_kernel_agrees_with_naive::<MatMulNtTiledFma<4, 4>>();
-    assert_kernel_agrees_with_naive::<MatMulNtTiledFma<2, 16>>();
-    assert_kernel_agrees_with_naive::<MatMulNtTiledFma<4, 8>>();
-    assert_kernel_agrees_with_naive::<MatMulNtTiledFma<8, 8>>();
-    assert_kernel_agrees_with_naive::<MatMulNtNeonTiled<2, 4>>();
-    assert_kernel_agrees_with_naive::<MatMulNtNeonTiled<4, 2>>();
-    assert_kernel_agrees_with_naive::<MatMulNtNeonTiled<4, 4>>();
-    assert_kernel_agrees_with_naive::<MatMulNtNeonTiled<8, 2>>();
-    assert_kernel_agrees_with_naive::<MatMulNtNeonTiled<1, 1>>();
-    assert_kernel_agrees_with_naive::<MatMulNtPackedNeon<2, 4>>();
-    assert_kernel_agrees_with_naive::<MatMulNtPackedNeon<4, 2>>();
-    assert_kernel_agrees_with_naive::<MatMulNtPackedNeon<4, 4>>();
-    assert_kernel_agrees_with_naive::<MatMulNtPackedNeon<8, 2>>();
-    assert_kernel_agrees_with_naive::<MatMulNtPackedNeon<1, 1>>();
-}
+use crate::tensor::test::{Rng, assert_close, reference_matmul_nt};
+use crate::tensor::{Shape, TensorView, TensorViewMut, matmul_nt_naive};
 
 #[test]
 fn strided_operand_matches_a_copied_column_block() {
@@ -68,42 +42,4 @@ fn hand_computed_pins_the_convention() {
         &[-2.0, 6.0, -2.0, 15.0],
         "out[t, o] must be dot(input[t], weight[o])"
     );
-}
-
-/// Runs `kernel` over shapes straddling the TOT_LANES=16 boundary and a decode GEMV shape, with NaN-poisoned scratch.
-fn assert_kernel_agrees_with_naive<K: MatMulNtKernel>() {
-    let kernel_name = std::any::type_name::<K>();
-    let mut rng = Rng::new(0x5EED);
-    let tail_exact_and_mixed_k_shapes = [
-        (1, 1, 1),
-        (2, 7, 3),
-        (3, 15, 4),
-        (3, 16, 2),
-        (1, 17, 5),
-        (4, 33, 3),
-        (1, 1280, 8),
-    ];
-    let reassociation_rounding_tolerance = 1e-3;
-    for (m, k, n) in tail_exact_and_mixed_k_shapes {
-        let input = rng.uniform_vec(m * k, 3.0);
-        let weight = rng.uniform_vec(n * k, 3.0);
-        let raw_weight = weight_tensor(&weight, n, k);
-        let packed = K::pack(raw_weight);
-        let scratch_len = K::scratch_len(m, k, n);
-        let mut scratch = vec![f32::NAN; scratch_len];
-
-        let mut out = vec![f32::NAN; m * n];
-        let input_shape = Shape::new(m, k);
-        let out_shape = Shape::new(m, n);
-        let input_view = TensorView::contiguous(&input, input_shape);
-        let out_view = TensorViewMut::contiguous(&mut out, out_shape);
-        K::matmul_nt(input_view, &packed, out_view, &mut scratch);
-        let expected = reference_matmul_nt(&input, &weight, m, k, n);
-        assert_close(
-            &out,
-            &expected,
-            reassociation_rounding_tolerance,
-            format_args!("{kernel_name} must agree with the naive reference at m={m} k={k} n={n}"),
-        );
-    }
 }

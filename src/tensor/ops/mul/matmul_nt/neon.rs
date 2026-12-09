@@ -6,12 +6,19 @@ use super::assert_matmul_nt_shapes;
 use crate::tensor::ops::FLOATS_IN_VECTOR;
 use crate::tensor::ops::dot::{DotProduct, DotProductAutoVec};
 use crate::tensor::ops::mul_add::Fma;
-use crate::tensor::{MatMulNtKernel, TensorView, TensorViewMut, WeightTensor};
+use crate::tensor::{MatMulNt, MatMulNtKernel, TensorView, TensorViewMut, WeightTensor};
 
 /// Computes matmul_nt NEON-tiled: `ROWS` weight rows x `VECS` fused accumulator vectors per tile, `(ROWS + 1) * VECS <= 32`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MatMulNtNeonTiled<const ROWS: usize = 4, const VECS: usize = 4>;
 
+impl<const ROWS: usize, const VECS: usize> MatMulNt for MatMulNtNeonTiled<ROWS, VECS> {
+    fn matmul_nt(a: TensorView, b: TensorView, out: TensorViewMut) {
+        matmul_nt_neon::<ROWS, VECS>(a, b, out);
+    }
+}
+
+// TODO: temporary until step 2.
 impl<const ROWS: usize, const VECS: usize> MatMulNtKernel for MatMulNtNeonTiled<ROWS, VECS> {
     type Weights = WeightTensor;
 

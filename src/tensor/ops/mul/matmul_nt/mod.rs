@@ -1,4 +1,4 @@
-//! Defines the [`MatMulNtKernel`] seam for the `a @ b^T` weight matmul and its kernel families.
+//! Defines the [`MatMulNt`] seam for the `a @ b^T` matmul over raw views and its kernel families.
 
 mod dot;
 mod neon;
@@ -12,11 +12,17 @@ pub use dot::{
     MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtDot, MatMulNtNaive, matmul_nt_naive,
 };
 pub use neon::MatMulNtNeonTiled;
-pub use packed::{MatMulNtPackedNeon, PackedPanels};
+pub use packed::{MatMulNtPackedNeon, PackedPanels, matmul_nt_packed};
 pub use tiled::{MatMulNtTiled, MatMulNtTiledFma, MatMulNtTiledUnfused};
 
 use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};
 
+/// Computes the matmul_nt `out[i, j] = dot(a row i, b row j)` over a raw `[m, k]` activation and a raw `[n, k]` weight view.
+pub trait MatMulNt {
+    fn matmul_nt(a: TensorView, b: TensorView, out: TensorViewMut);
+}
+
+// TODO: temporary until step 2.
 /// Computes `out[i, j] = dot(a row i, b row j)` over a kernel-packed `[n, k]` weight: owns the pack format, hides blocking and SIMD, exposes pack, scratch sizing and matmul.
 pub trait MatMulNtKernel {
     /// Holds the kernel's at-rest packed weights, produced once per weight by [`pack`](MatMulNtKernel::pack).

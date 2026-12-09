@@ -11,8 +11,10 @@ pub struct Gpt2Layout {
     residual: usize,
     norm_out: usize,
     qkv: usize,
+    // TODO: temporary until step 4.
     scores: usize,
     attn_out: usize,
+    // TODO: temporary until step 3.
     ffn_up: usize,
     proj_out: usize,
     logits: usize,
@@ -24,6 +26,7 @@ pub struct Gpt2Layout {
 }
 
 impl Gpt2Layout {
+    // TODO: the `K` generic is temporary until step 2.
     /// Creates the layout, sizing every region from `hparams`, `n_vocab` and the scratch `K` asks for.
     pub fn new<K: MatMulNtKernel>(hparams: &HParams, n_vocab: usize) -> Gpt2Layout {
         let n_ctx = hparams.n_ctx;
@@ -104,6 +107,7 @@ impl Gpt2Layout {
     }
 }
 
+// TODO: temporary until step 2.
 /// Returns the most scratch `K` asks for over the forward pass's five weight matmuls.
 fn max_matmul_kernel_scratch_len<K: MatMulNtKernel>(hparams: &HParams, n_vocab: usize) -> usize {
     let (n_ctx, n_embd, n_ff) = (hparams.n_ctx, hparams.n_embd, hparams.n_ff);
@@ -126,10 +130,12 @@ pub struct Gpt2ScratchRegions<'a> {
     pub norm_out: &'a mut [f32],
     /// `[n_ctx, 3 * n_embd]`; rows are `q | k | v`.
     pub qkv: &'a mut [f32],
+    // TODO: temporary until step 4.
     /// `[n_ctx, n_ctx]`; one head at a time (sequential per-head loop).
     pub scores: &'a mut [f32],
     /// `[n_ctx, n_embd]`; heads write strided column blocks.
     pub attn_out: &'a mut [f32],
+    // TODO: temporary until step 3.
     /// `[n_ctx, n_ff]`; gelu applied in place.
     pub ffn_up: &'a mut [f32],
     /// `[n_ctx, n_embd]`; remounted for the attention and FFN-down projections.

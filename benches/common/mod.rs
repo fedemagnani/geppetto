@@ -17,18 +17,21 @@ impl Collector {
         self.rows.push(row);
     }
 
-    /// Prints every recorded row as a table on stdout.
+    /// Prints every recorded row as a table on stdout, the kernel column as wide as its longest name.
     pub fn print_table(&self) {
+        let kernel_header = "kernel";
+        let kernel_name_lens = self.rows.iter().map(|row| row.kernel.len());
+        let kernel_width = kernel_name_lens.fold(kernel_header.len(), usize::max);
         println!(
-            "{:<43} {:>27} {:>12} {:>12} {:>8} {:>9}",
-            "kernel", "workload", "p50", "p95", "spread", "GFLOP/s"
+            "{:<kernel_width$} {:>27} {:>12} {:>12} {:>8} {:>9}",
+            kernel_header, "workload", "p50", "p95", "spread", "GFLOP/s"
         );
         for row in &self.rows {
             let p50 = format_seconds(row.p50);
             let p95 = format_seconds(row.p95);
             let spread_percent = row.spread * 100.0;
             println!(
-                "{:<43} {:>27} {:>12} {:>12} {:>7.1}% {:>9.2}",
+                "{:<kernel_width$} {:>27} {:>12} {:>12} {:>7.1}% {:>9.2}",
                 row.kernel, row.workload, p50, p95, spread_percent, row.gflops,
             );
         }

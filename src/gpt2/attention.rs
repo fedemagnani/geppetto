@@ -3,6 +3,7 @@ use crate::tensor::{
     Shape, TensorView, TensorViewMut, matmul_nn_causal, matmul_nt_naive, softmax_causal,
 };
 
+// TODO: temporary until step 4.
 /// Computes causal multi-head attention `softmax(q·kᵀ / sqrt(head_dim))·v` per head, the cached prefix being `n_kv - n_new` rows.
 #[hotpath::measure]
 pub fn multi_head_attention(

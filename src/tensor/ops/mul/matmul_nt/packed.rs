@@ -9,6 +9,7 @@ use crate::arena::Arena;
 use crate::tensor::ops::FLOATS_IN_VECTOR;
 use crate::tensor::{MatMulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
 
+// TODO: temporary until step 2.
 /// Computes matmul_nt over [`PackedPanels`] with a NEON `ROWS x VECS` tile, reading two sequential streams.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MatMulNtPackedNeon<const ROWS: usize = 8, const VECS: usize = 2>;
@@ -20,6 +21,7 @@ pub struct PackedPanels<const ROWS: usize, const VECS: usize> {
     k: usize,
 }
 
+// TODO: temporary until step 2.
 impl<const ROWS: usize, const VECS: usize> MatMulNtKernel for MatMulNtPackedNeon<ROWS, VECS> {
     type Weights = PackedPanels<ROWS, VECS>;
 
@@ -48,7 +50,7 @@ impl<const ROWS: usize, const VECS: usize> PackedPanels<ROWS, VECS> {
     const TOT_LANES: usize = FLOATS_IN_VECTOR * VECS;
 
     /// Packs an `[n, k]` weight into `ceil(n / ROWS)` panels, each row zero-padded to `k_pad`.
-    fn pack(b: WeightTensor) -> PackedPanels<ROWS, VECS> {
+    pub fn pack(b: WeightTensor) -> PackedPanels<ROWS, VECS> {
         const {
             let is_non_empty_tile = ROWS > 0 && VECS > 0;
             assert!(is_non_empty_tile);
@@ -85,6 +87,12 @@ impl<const ROWS: usize, const VECS: usize> PackedPanels<ROWS, VECS> {
         PackedPanels { storage, n, k }
     }
 
+    /// Returns the scratch len [`matmul_nt_packed`] needs for `m` zero-padded activation rows: `m * k_pad`.
+    pub fn scratch_len(&self, m: usize) -> usize {
+        let k_pad = Self::padded_k(self.k);
+        m * k_pad
+    }
+
     /// Pads `k` to whole chunks: `ceil(k / TOT_LANES) * TOT_LANES`.
     const fn padded_k(k: usize) -> usize {
         k.next_multiple_of(Self::TOT_LANES)
@@ -106,7 +114,7 @@ impl<const ROWS: usize, const VECS: usize> PackedPanels<ROWS, VECS> {
 
 /// Computes matmul_nt panel-outer, row-inner, so each panel stays cache-hot across activation rows.
 #[hotpath::measure]
-fn matmul_nt_packed<const ROWS: usize, const VECS: usize>(
+pub fn matmul_nt_packed<const ROWS: usize, const VECS: usize>(
     a: TensorView,
     b: &PackedPanels<ROWS, VECS>,
     mut out: TensorViewMut,

@@ -13,6 +13,7 @@ pub struct Gpt2State {
 }
 
 impl Gpt2State {
+    // TODO: the `K` generic is temporary until step 2.
     /// Creates a state sized for `hparams`, `n_vocab` logits and the matmul scratch `K` asks for.
     pub fn new<K: MatMulNtKernel>(hparams: HParams, n_vocab: usize) -> Gpt2State {
         let layout = Gpt2Layout::new::<K>(&hparams, n_vocab);

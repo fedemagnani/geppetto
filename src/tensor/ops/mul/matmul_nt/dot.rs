@@ -6,7 +6,7 @@ use super::assert_matmul_nt_shapes;
 use crate::tensor::ops::dot::{
     DEFAULT_LANES, DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductNaive,
 };
-use crate::tensor::{MatMulNtKernel, TensorView, TensorViewMut, WeightTensor};
+use crate::tensor::{MatMulNt, MatMulNtKernel, TensorView, TensorViewMut, WeightTensor};
 
 /// Lifts a [`DotProduct`] `D` into a matmul_nt kernel: `out[i, j] = D::dot(a row i, b row j)`, raw weights, zero scratch.
 #[derive(Debug, Default, Clone, Copy)]
@@ -25,6 +25,13 @@ pub type MatMulNtAutoVecUnfused<const TOT_LANES: usize = DEFAULT_LANES> =
 pub type MatMulNtAutoVecFma<const TOT_LANES: usize = DEFAULT_LANES> =
     MatMulNtDot<DotAutoVecFma<TOT_LANES>>;
 
+impl<D: DotProduct> MatMulNt for MatMulNtDot<D> {
+    fn matmul_nt(a: TensorView, b: TensorView, out: TensorViewMut) {
+        matmul_nt_dot::<D>(a, b, out);
+    }
+}
+
+// TODO: temporary until step 2.
 impl<D: DotProduct> MatMulNtKernel for MatMulNtDot<D> {
     type Weights = WeightTensor;
 
@@ -42,6 +49,7 @@ impl<D: DotProduct> MatMulNtKernel for MatMulNtDot<D> {
     }
 }
 
+// TODO: temporary until step 4.
 /// Computes matmul_nt `out[i, j] = dot(a row i, b row j)` on raw views, in the GGUF `[n, k]` weight convention.
 pub fn matmul_nt_naive(a: TensorView, b: TensorView, out: TensorViewMut) {
     matmul_nt_dot::<DotProductNaive>(a, b, out);
