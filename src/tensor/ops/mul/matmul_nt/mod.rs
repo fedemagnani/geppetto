@@ -7,9 +7,7 @@ mod tiled;
 #[cfg(test)]
 mod tests;
 
-pub use dot::{
-    MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtDot, MatMulNtNaive, matmul_nt_naive,
-};
+pub use dot::{MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtDot, MatMulNtNaive};
 pub use neon::MatMulNtNeonTiled;
 pub use tiled::{MatMulNtTiled, MatMulNtTiledFma, MatMulNtTiledUnfused};
 

@@ -1,5 +1,6 @@
+use super::MatMulNtNaive;
 use crate::tensor::test::{Rng, assert_close, reference_matmul_nt};
-use crate::tensor::{Shape, TensorView, TensorViewMut, matmul_nt_naive};
+use crate::tensor::{MatMulNt, Shape, TensorView, TensorViewMut};
 
 #[test]
 fn strided_operand_matches_a_copied_column_block() {
@@ -17,7 +18,7 @@ fn strided_operand_matches_a_copied_column_block() {
     let weight_view = TensorView::contiguous(&weight, weight_shape);
     let mut out = vec![0.0f32; 2 * 3];
     let out_view = TensorViewMut::contiguous(&mut out, out_shape);
-    matmul_nt_naive(strided_block, weight_view, out_view);
+    MatMulNtNaive::matmul_nt(strided_block, weight_view, out_view);
     assert_close(
         &out,
         &expected,

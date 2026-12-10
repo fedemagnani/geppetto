@@ -1,6 +1,5 @@
 //! Runs the GPT-2 model: hyperparameters, weights, and the eager forward pass.
 
-mod attention;
 mod error;
 mod hparams;
 mod layout;
@@ -11,7 +10,6 @@ mod weights;
 #[cfg(test)]
 pub(crate) mod test;
 
-use attention::multi_head_attention;
 pub use error::ModelError;
 pub use hparams::HParams;
 use layout::{Gpt2KvCache, Gpt2ScratchRegions};
@@ -21,6 +19,7 @@ use weights::{Gpt2TransformerWeights, Gpt2Weights};
 
 use crate::arena::poison;
 use crate::gguf::GgufFile;
+use crate::tensor::attention::Attention;
 use crate::tensor::ffn::Ffn;
 use crate::tensor::layer::{get_rows, norm};
 use crate::tensor::linear::Linear;
@@ -186,14 +185,10 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         let keys = kv_cache.keys(layer_index, n_kv);
         let values = kv_cache.values(layer_index, n_kv);
         let attn_out = prefix_mut(regions.attn_out, n_new, n_embd);
-        multi_head_attention(
-            queries,
-            keys,
-            values,
-            regions.scores,
-            attn_out,
-            hparams.n_head,
-        );
+        let scratch = &mut *regions.operator_scratch;
+        layer
+            .attention
+            .eval(queries, keys, values, attn_out, scratch);
 
         poison(regions.proj_out);
         let attn_out = prefix(regions.attn_out, n_new, n_embd);

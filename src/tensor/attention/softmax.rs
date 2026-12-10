@@ -2,7 +2,7 @@ use crate::tensor::TensorViewMut;
 
 /// Applies softmax in place over each row `i`'s causal prefix of `n_past + i + 1` columns, never touching the rest.
 #[hotpath::measure]
-pub fn softmax_causal(mut x: TensorViewMut, n_past: usize) {
+pub(super) fn softmax_causal(mut x: TensorViewMut, n_past: usize) {
     let cols = x.cols();
     for i in 0..x.rows() {
         let bound = (n_past + i + 1).min(cols);
@@ -28,7 +28,8 @@ pub fn softmax_causal(mut x: TensorViewMut, n_past: usize) {
 
 #[cfg(test)]
 mod tests {
-    use crate::tensor::{Shape, TensorViewMut, softmax_causal};
+    use super::softmax_causal;
+    use crate::tensor::{Shape, TensorViewMut};
 
     #[test]
     fn causal_bound_normalizes_the_prefix_and_leaves_the_tail_untouched() {

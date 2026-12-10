@@ -31,12 +31,6 @@ impl<D: DotProduct> MatMulNt for MatMulNtDot<D> {
     }
 }
 
-// TODO: temporary until step 4.
-/// Computes matmul_nt `out[i, j] = dot(a row i, b row j)` on raw views, in the GGUF `[n, k]` weight convention.
-pub fn matmul_nt_naive(a: TensorView, b: TensorView, out: TensorViewMut) {
-    matmul_nt_dot::<DotProductNaive>(a, b, out);
-}
-
 /// Computes matmul_nt with one `D::dot` per output element.
 #[hotpath::measure]
 fn matmul_nt_dot<D: DotProduct>(a: TensorView, b: TensorView, mut out: TensorViewMut) {

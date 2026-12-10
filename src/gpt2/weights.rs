@@ -1,14 +1,16 @@
 use crate::gguf::{GgufError, GgufFile};
 use crate::gpt2::{Gpt2Operators, HParams, ModelError};
+use crate::tensor::attention::Attention;
 use crate::tensor::ffn::Ffn;
 use crate::tensor::linear::Linear;
 use crate::tensor::{Shape, WeightTensor};
 
-/// Holds one transformer block's weights, the projections and the feed-forward block bound into the operators of `O`.
+/// Holds one transformer block: its norm weights and its operators of `O`, the projections and feed-forward block bound to their weights.
 pub struct Gpt2TransformerWeights<O: Gpt2Operators> {
     pub attn_norm_w: WeightTensor,
     pub attn_norm_b: WeightTensor,
     pub attn_qkv: O::Linear,
+    pub attention: O::Attention,
     pub attn_out: O::Linear,
     pub ffn_norm_w: WeightTensor,
     pub ffn_norm_b: WeightTensor,
@@ -73,12 +75,14 @@ impl<O: Gpt2Operators> Gpt2Weights<O> {
             let ffn_down_w = load_block_weight("ffn_down.weight", n_embd, n_ff)?;
             let ffn_down_b = load_block_weight("ffn_down.bias", 1, n_embd)?;
             let attn_qkv = O::Linear::bind(attn_qkv_w, Some(attn_qkv_b));
+            let attention = O::Attention::new(hparams.n_head);
             let attn_out = O::Linear::bind(attn_out_w, Some(attn_out_b));
             let ffn = O::Ffn::bind(ffn_up_w, ffn_up_b, ffn_down_w, ffn_down_b);
             let layer = Gpt2TransformerWeights {
                 attn_norm_w,
                 attn_norm_b,
                 attn_qkv,
+                attention,
                 attn_out,
                 ffn_norm_w,
                 ffn_norm_b,
@@ -97,12 +101,13 @@ impl<O: Gpt2Operators> Gpt2Weights<O> {
         })
     }
 
-    /// Returns the most scratch any bound operator asks for: `n_ctx` rows per block operator, one row for the last-position unembed.
+    /// Returns the most scratch any operator asks for: `n_ctx` rows (and positions, for attention) per block operator, one row for the last-position unembed.
     pub fn max_operator_scratch_len(&self, n_ctx: usize) -> usize {
         let unembed_scratch_len = self.output.scratch_len(1);
         let block_scratch_lens = self.layers.iter().flat_map(|layer| {
             [
                 layer.attn_qkv.scratch_len(n_ctx),
+                layer.attention.scratch_len(n_ctx, n_ctx),
                 layer.attn_out.scratch_len(n_ctx),
                 layer.ffn.scratch_len(n_ctx),
             ]

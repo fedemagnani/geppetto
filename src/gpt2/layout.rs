@@ -11,8 +11,6 @@ pub struct Gpt2Layout {
     residual: usize,
     norm_out: usize,
     qkv: usize,
-    // TODO: temporary until step 4.
-    scores: usize,
     attn_out: usize,
     proj_out: usize,
     logits: usize,
@@ -30,7 +28,6 @@ impl Gpt2Layout {
         let n_embd = hparams.n_embd;
         let embd_region = Arena::round_up(n_ctx * n_embd);
         let qkv = Arena::round_up(n_ctx * 3 * n_embd);
-        let scores = Arena::round_up(n_ctx * n_ctx);
         let logits = Arena::round_up(n_vocab);
         let operator_scratch = Arena::round_up(operator_scratch_len);
         let kv_cache = Arena::round_up(hparams.n_layer * 2 * n_ctx * n_embd);
@@ -38,7 +35,6 @@ impl Gpt2Layout {
             residual: embd_region,
             norm_out: embd_region,
             qkv,
-            scores,
             attn_out: embd_region,
             proj_out: embd_region,
             logits,
@@ -61,7 +57,6 @@ impl Gpt2Layout {
         let (residual, rest) = span.split_at_mut(self.residual);
         let (norm_out, rest) = rest.split_at_mut(self.norm_out);
         let (qkv, rest) = rest.split_at_mut(self.qkv);
-        let (scores, rest) = rest.split_at_mut(self.scores);
         let (attn_out, rest) = rest.split_at_mut(self.attn_out);
         let (proj_out, rest) = rest.split_at_mut(self.proj_out);
         let (logits, rest) = rest.split_at_mut(self.logits);
@@ -70,7 +65,6 @@ impl Gpt2Layout {
             residual,
             norm_out,
             qkv,
-            scores,
             attn_out,
             proj_out,
             logits,
@@ -89,7 +83,6 @@ impl Gpt2Layout {
         self.residual
             + self.norm_out
             + self.qkv
-            + self.scores
             + self.attn_out
             + self.proj_out
             + self.logits
@@ -106,16 +99,13 @@ pub struct Gpt2ScratchRegions<'a> {
     pub norm_out: &'a mut [f32],
     /// `[n_ctx, 3 * n_embd]`; rows are `q | k | v`.
     pub qkv: &'a mut [f32],
-    // TODO: temporary until step 4.
-    /// `[n_ctx, n_ctx]`; one head at a time (sequential per-head loop).
-    pub scores: &'a mut [f32],
     /// `[n_ctx, n_embd]`; heads write strided column blocks.
     pub attn_out: &'a mut [f32],
     /// `[n_ctx, n_embd]`; remounted for the attention projection and the feed-forward output.
     pub proj_out: &'a mut [f32],
     /// `[n_vocab]`, last token only; valid until the next forward call overwrites it.
     pub logits: &'a mut [f32],
-    /// Operator scratch, worst case over the model's operators; holds the feed-forward hidden activations.
+    /// Operator scratch, worst case over the model's operators; holds the feed-forward hidden activations and the attention scores.
     pub operator_scratch: &'a mut [f32],
 }
 
@@ -181,7 +171,6 @@ mod tests {
             ("residual", regions.residual.len(), 1024 * 768),
             ("norm_out", regions.norm_out.len(), 1024 * 768),
             ("qkv", regions.qkv.len(), 1024 * 2304),
-            ("scores", regions.scores.len(), 1024 * 1024),
             ("attn_out", regions.attn_out.len(), 1024 * 768),
             ("proj_out", regions.proj_out.len(), 1024 * 768),
             // n_vocab is not a multiple of 16: it rounds up
@@ -210,11 +199,10 @@ mod tests {
         let layout = Gpt2Layout::new(&odd_hparams, 11, odd_operator_scratch_len);
         let mut arena = Arena::new(layout.total());
         let (regions, kv_cache) = layout.carve(&mut arena);
-        let regions: [&[f32]; 9] = [
+        let regions: [&[f32]; 8] = [
             regions.residual,
             regions.norm_out,
             regions.qkv,
-            regions.scores,
             regions.attn_out,
             regions.proj_out,
             regions.logits,
