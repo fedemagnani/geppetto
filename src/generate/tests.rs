@@ -12,8 +12,8 @@ fn the_first_token_is_sampled_from_the_last_prompt_position() {
     let mut generator = Generator::new(&model, Greedy, config, &prompt).unwrap();
     let generated_token = generator.next().transpose().unwrap();
 
-    let mut state = model.new_state();
-    let last_position_logits = model.forward(&mut state, &prompt).unwrap();
+    let mut sequence = model.new_sequence();
+    let last_position_logits = model.forward(&mut sequence, &prompt).unwrap();
     let expected_token = Greedy.sample(last_position_logits).unwrap();
     assert_eq!(
         generated_token,
@@ -93,7 +93,7 @@ fn generation_stops_when_the_context_fills_up() {
         "a run that fills the window must say so"
     );
     assert_eq!(
-        generator.state().n_past(),
+        generator.sequence().n_past(),
         n_ctx,
         "decoding must feed one token per step until the window is full"
     );

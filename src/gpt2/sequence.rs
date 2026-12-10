@@ -1,22 +1,26 @@
-//! Holds the per-sequence inference state, so one immutable model can serve many sequences.
+//! Holds one sequence's inference memory, so one immutable model can serve many sequences.
 
 use crate::arena::Arena;
 use crate::gpt2::HParams;
 use crate::gpt2::layout::{Gpt2KvCache, Gpt2Layout, Gpt2ScratchRegions};
 
 /// Owns one sequence's arena and cached position count, hides the arena layout, exposes per-pass regions.
-pub struct Gpt2State {
+pub struct Gpt2Sequence {
     layout: Gpt2Layout,
     arena: Arena,
     n_past: usize,
 }
 
-impl Gpt2State {
-    /// Creates a state sized for `hparams`, `n_vocab` logits and `operator_scratch_len` floats of operator scratch.
-    pub(crate) fn new(hparams: HParams, n_vocab: usize, operator_scratch_len: usize) -> Gpt2State {
+impl Gpt2Sequence {
+    /// Creates an empty sequence sized for `hparams`, `n_vocab` logits and `operator_scratch_len` floats of operator scratch; reached only through [`Gpt2Model::new_sequence`](crate::gpt2::Gpt2Model::new_sequence).
+    pub(super) fn new(
+        hparams: HParams,
+        n_vocab: usize,
+        operator_scratch_len: usize,
+    ) -> Gpt2Sequence {
         let layout = Gpt2Layout::new(&hparams, n_vocab, operator_scratch_len);
         let arena = Arena::new(layout.total());
-        Gpt2State {
+        Gpt2Sequence {
             layout,
             arena,
             n_past: 0,

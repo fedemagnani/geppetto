@@ -4,7 +4,7 @@ mod error;
 mod hparams;
 mod layout;
 mod operators;
-mod state;
+mod sequence;
 mod weights;
 
 #[cfg(test)]
@@ -13,8 +13,8 @@ pub(crate) mod test;
 pub use error::ModelError;
 pub use hparams::HParams;
 use layout::{Gpt2KvCache, Gpt2ScratchRegions};
-pub use operators::{CpuPacked, Gpt2Operators};
-pub use state::Gpt2State;
+pub use operators::{ComposedSlots, CpuNaive, CpuPacked, Gpt2OperatorSlots, Gpt2Operators};
+pub use sequence::Gpt2Sequence;
 use weights::{Gpt2TransformerWeights, Gpt2Weights};
 
 use crate::arena::poison;
@@ -39,19 +39,19 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         Ok(Gpt2Model { hparams, weights })
     }
 
-    /// Creates a fresh inference state (arena + KV cache) sized for this model.
-    pub fn new_state(&self) -> Gpt2State {
+    /// Creates an empty sequence (arena + KV cache) sized for this model and the scratch its operators ask for.
+    pub fn new_sequence(&self) -> Gpt2Sequence {
         let n_vocab = self.weights.n_vocab();
         let n_ctx = self.hparams.n_ctx;
         let operator_scratch_len = self.weights.max_operator_scratch_len(n_ctx);
-        Gpt2State::new(self.hparams, n_vocab, operator_scratch_len)
+        Gpt2Sequence::new(self.hparams, n_vocab, operator_scratch_len)
     }
 
-    /// Forwards `tokens` on top of the state's cached positions, returning the last position's logits.
+    /// Forwards `tokens` on top of the sequence's cached positions, returning the last position's logits.
     #[hotpath::measure]
     pub fn forward<'s>(
         &self,
-        state: &'s mut Gpt2State,
+        sequence: &'s mut Gpt2Sequence,
         tokens: &[u32],
     ) -> Result<&'s [f32], ModelError> {
         let hparams = self.hparams();
@@ -67,7 +67,7 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         }
 
         let n_new = tokens.len();
-        let n_past = state.n_past();
+        let n_past = sequence.n_past();
         let is_context_overflow = n_past + n_new > hparams.n_ctx;
         if is_context_overflow {
             return Err(ModelError::ContextOverflow {
@@ -84,8 +84,8 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
 
         let n_kv = n_past + n_new;
 
-        state.advance(n_new);
-        let (mut regions, mut kv_cache) = state.carve();
+        sequence.advance(n_new);
+        let (mut regions, mut kv_cache) = sequence.carve();
 
         let mut embeddings = prefix_mut(regions.residual, n_new, n_embd);
         let token_table = weights.token_embd.view();

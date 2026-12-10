@@ -11,15 +11,15 @@ use std::iter::FusedIterator;
 pub use error::GenerateError;
 pub use stream::Utf8Stream;
 
-use crate::gpt2::{Gpt2Model, Gpt2Operators, Gpt2State};
+use crate::gpt2::{Gpt2Model, Gpt2Operators, Gpt2Sequence};
 use crate::sampling::Sampler;
 use crate::tokenizer::TokenId;
 
-/// Generates one sequence: owns its state and sampler, hides prefill vs decode, exposes the next token.
+/// Generates one sequence: owns its sequence and sampler, hides prefill vs decode, exposes the next token.
 pub struct Generator<'a, S: Sampler, O: Gpt2Operators> {
     model: &'a Gpt2Model<O>,
     sampler: S,
-    state: Gpt2State,
+    sequence: Gpt2Sequence,
     config: GenerationConfig,
     /// Tokens to feed on the next step: the whole prompt first, then the last sampled token.
     input: Vec<TokenId>,
@@ -45,10 +45,10 @@ impl<'a, S: Sampler, O: Gpt2Operators> Generator<'a, S, O> {
             return Err(GenerateError::PromptTooLong { n_prompt, n_ctx });
         }
 
-        let state = model.new_state();
+        let sequence = model.new_sequence();
         let input = prompt.to_vec();
         Ok(Generator {
-            state,
+            sequence,
             model,
             sampler,
             config,
@@ -70,7 +70,7 @@ impl<'a, S: Sampler, O: Gpt2Operators> Generator<'a, S, O> {
             return Some(StopReason::MaxTokens);
         }
         let n_ctx = self.model.hparams().n_ctx;
-        let n_kv_after_forward = self.state.n_past() + self.input.len();
+        let n_kv_after_forward = self.sequence.n_past() + self.input.len();
         let is_context_full = n_kv_after_forward > n_ctx;
         if is_context_full {
             return Some(StopReason::ContextFull);
@@ -80,7 +80,7 @@ impl<'a, S: Sampler, O: Gpt2Operators> Generator<'a, S, O> {
 
     /// Forwards the pending input and samples from its last position, committing the token as the next input.
     fn sample_next_token(&mut self) -> Result<TokenId, GenerateError> {
-        let logits = self.model.forward(&mut self.state, &self.input)?;
+        let logits = self.model.forward(&mut self.sequence, &self.input)?;
         let token = self.sampler.sample(logits)?;
         self.n_generated += 1;
         self.input.clear();
@@ -93,12 +93,12 @@ impl<'a, S: Sampler, O: Gpt2Operators> Generator<'a, S, O> {
         self.n_generated
     }
 
-    pub const fn state(&self) -> &Gpt2State {
-        &self.state
+    pub const fn sequence(&self) -> &Gpt2Sequence {
+        &self.sequence
     }
 }
 
-/// Yields sampled tokens until [`Generator::stop_reason`] is set; stop at the first `Err`, as the state is left mid-step.
+/// Yields sampled tokens until [`Generator::stop_reason`] is set; stop at the first `Err`, as the sequence is left mid-step.
 impl<S: Sampler, O: Gpt2Operators> Iterator for Generator<'_, S, O> {
     type Item = Result<TokenId, GenerateError>;
 

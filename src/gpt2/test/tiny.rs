@@ -7,13 +7,18 @@ use crate::tensor::test::Rng;
 
 const F32_TYPE_ID: u32 = 0;
 
-/// Loads the small tiny model through the full GGUF path.
+/// Loads the small tiny model through the full GGUF path, with the default operators.
 pub fn load_tiny_model(include_output: bool) -> Gpt2Model {
+    let file = tiny_gguf_file(include_output);
+    Gpt2Model::from_gguf(&file).expect("tiny gguf loads")
+}
+
+/// Generates the small tiny model's seeded weights and parses them back as a GGUF file, so any operator set can load the same weights.
+pub fn tiny_gguf_file(include_output: bool) -> GgufFile {
     let config = TinyConfig::small();
     let data = TinyModelData::generate(config, 0xC0FFEE);
     let bytes = data.to_gguf(include_output);
-    let file = GgufFile::from_bytes(bytes).expect("tiny gguf parses");
-    Gpt2Model::from_gguf(&file).expect("tiny gguf loads")
+    GgufFile::from_bytes(bytes).expect("tiny gguf parses")
 }
 
 /// Sizes the tiny model: GPT-2's hyperparameters plus the vocab length.
