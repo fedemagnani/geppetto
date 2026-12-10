@@ -19,7 +19,7 @@ pub fn get_rows(table: TensorView, ids: &[u32], mut out: TensorViewMut) {
 
 #[cfg(test)]
 mod tests {
-    use crate::tensor::layer::get_rows;
+    use super::get_rows;
     use crate::tensor::{Shape, TensorView, TensorViewMut};
 
     #[test]

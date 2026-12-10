@@ -3,8 +3,8 @@
 use std::marker::PhantomData;
 
 use super::DotProduct;
-use crate::tensor::ops::FLOATS_IN_VECTOR;
-use crate::tensor::ops::mul_add::{Fma, MulAdd, Unfused};
+use crate::tensor::FLOATS_IN_VECTOR;
+use crate::tensor::dot::{Fma, MulAdd, Unfused};
 
 /// Keeps 4 independent accumulator vectors in flight to hide FMA latency.
 const ACC_VECTORS: usize = 4;

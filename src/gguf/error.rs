@@ -1,10 +1,13 @@
 use crate::gguf::ValueType;
+use crate::tensor::TensorError;
 
 /// Enumerates the ways reading or querying a GGUF file can fail.
 #[derive(Debug, thiserror::Error)]
 pub enum GgufError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Tensor(#[from] TensorError),
     #[error("unexpected end of file: need {wanted} bytes at offset {offset}")]
     UnexpectedEof { offset: usize, wanted: usize },
     #[error("invalid magic {0:?}, expected \"GGUF\"")]

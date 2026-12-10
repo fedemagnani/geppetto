@@ -1,46 +1,54 @@
-//! Provides the panel-packed NEON kernel: `ROWS` weight rows interleaved into one sequential stream at pack time.
+//! Provides the panel-packed NEON linear layer: `ROWS` weight rows interleaved into one sequential stream once at bind.
 
-use std::arch::aarch64::{vdupq_n_f32, vfmaq_f32, vld1q_f32};
+use std::arch::aarch64::{float32x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
 
-use super::assert_matmul_nt_shapes;
-use super::neon::sum_lanes;
-
+use super::{Linear, assert_bias_is_one_row_of};
 use crate::arena::Arena;
-use crate::tensor::ops::FLOATS_IN_VECTOR;
-use crate::tensor::{MatMulNtKernel, Shape, TensorView, TensorViewMut, WeightTensor};
+use crate::tensor::FLOATS_IN_VECTOR;
+use crate::tensor::matmul_nt::assert_matmul_nt_shapes;
+use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};
 
-/// Computes matmul_nt over [`PackedPanels`] with a NEON `ROWS x VECS` tile, reading two sequential streams.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct MatMulNtPackedNeon<const ROWS: usize = 8, const VECS: usize = 2>;
+/// Owns a panel-packed `[n, k]` weight and its bias, hides the panel format, exposes a NEON-tiled linear.
+pub struct LinearPackedNeon<const ROWS: usize = 8, const VECS: usize = 2> {
+    panels: PackedPanels<ROWS, VECS>,
+    bias: Option<WeightTensor>,
+}
+
+impl<const ROWS: usize, const VECS: usize> Linear for LinearPackedNeon<ROWS, VECS> {
+    fn bind(weight: WeightTensor, bias: Option<WeightTensor>) -> LinearPackedNeon<ROWS, VECS> {
+        let n = weight.rows();
+        let given_bias = bias.as_ref();
+        assert_bias_is_one_row_of(given_bias, n);
+        let panels = PackedPanels::pack(weight);
+        LinearPackedNeon { panels, bias }
+    }
+
+    fn scratch_len(&self, max_rows: usize) -> usize {
+        self.panels.scratch_len(max_rows)
+    }
+
+    #[hotpath::measure]
+    fn eval(&self, input: TensorView, mut out: TensorViewMut, scratch: &mut [f32]) {
+        let product_out = out.reborrow();
+        matmul_nt_packed::<ROWS, VECS>(input, &self.panels, product_out, scratch);
+        let Some(bias) = &self.bias else {
+            return;
+        };
+        let bias_row = bias.data();
+        for r in 0..out.rows() {
+            let out_row = out.row_mut(r);
+            for (slot, &shift) in out_row.iter_mut().zip(bias_row) {
+                *slot += shift;
+            }
+        }
+    }
+}
 
 /// Owns a weight packed into zero-padded panels of `ROWS` rows interleaved chunk-wise, hides the padding, exposes each panel as one sequential stream.
-pub struct PackedPanels<const ROWS: usize, const VECS: usize> {
+struct PackedPanels<const ROWS: usize, const VECS: usize> {
     storage: Arena,
     n: usize,
     k: usize,
-}
-
-impl<const ROWS: usize, const VECS: usize> MatMulNtKernel for MatMulNtPackedNeon<ROWS, VECS> {
-    type Weights = PackedPanels<ROWS, VECS>;
-
-    fn pack(b: WeightTensor) -> PackedPanels<ROWS, VECS> {
-        PackedPanels::pack(b)
-    }
-
-    /// Returns the scratch len of one zero-padded activation copy: `m * k_pad`.
-    fn scratch_len(m: usize, k: usize, _n: usize) -> usize {
-        let k_pad = PackedPanels::<ROWS, VECS>::padded_k(k);
-        m * k_pad
-    }
-
-    fn matmul_nt(
-        a: TensorView,
-        b: &PackedPanels<ROWS, VECS>,
-        out: TensorViewMut,
-        scratch: &mut [f32],
-    ) {
-        matmul_nt_packed::<ROWS, VECS>(a, b, out, scratch);
-    }
 }
 
 impl<const ROWS: usize, const VECS: usize> PackedPanels<ROWS, VECS> {
@@ -83,6 +91,12 @@ impl<const ROWS: usize, const VECS: usize> PackedPanels<ROWS, VECS> {
             slot[src.len()..].fill(0.0);
         }
         PackedPanels { storage, n, k }
+    }
+
+    /// Returns the scratch len [`matmul_nt_packed`] needs for `m` zero-padded activation rows: `m * k_pad`.
+    fn scratch_len(&self, m: usize) -> usize {
+        let k_pad = Self::padded_k(self.k);
+        m * k_pad
     }
 
     /// Pads `k` to whole chunks: `ceil(k / TOT_LANES) * TOT_LANES`.
@@ -169,5 +183,18 @@ fn panel_tile<const ROWS: usize, const VECS: usize>(a_pad: &[f32], panel: &[f32]
             *sum = sum_lanes(acc[row]);
         }
         sums
+    }
+}
+
+/// Sums every lane of `VECS` accumulator vectors into one f32.
+#[inline(always)]
+fn sum_lanes<const VECS: usize>(vectors: [float32x4_t; VECS]) -> f32 {
+    // SAFETY: NEON is baseline on aarch64 and these intrinsics touch no memory.
+    unsafe {
+        let mut vec_sum = vectors[0];
+        for vector in &vectors[1..] {
+            vec_sum = vaddq_f32(vec_sum, *vector);
+        }
+        vaddvq_f32(vec_sum)
     }
 }

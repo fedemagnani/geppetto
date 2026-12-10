@@ -1,0 +1,34 @@
+//! Defines the [`MatMulNt`] seam for the `a @ b^T` matmul over raw views and its kernel families.
+
+mod dot;
+mod neon;
+mod tiled;
+
+#[cfg(test)]
+mod tests;
+
+pub use dot::{MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtDot, MatMulNtNaive};
+pub use neon::MatMulNtNeonTiled;
+pub use tiled::{MatMulNtTiled, MatMulNtTiledFma, MatMulNtTiledUnfused};
+
+use crate::tensor::{Shape, TensorView, TensorViewMut};
+
+/// Computes the matmul_nt `out[i, j] = dot(a row i, b row j)` over a raw `[m, k]` activation and a raw `[n, k]` weight view.
+pub trait MatMulNt {
+    fn matmul_nt(a: TensorView, b: TensorView, out: TensorViewMut);
+}
+
+/// Asserts the matmul_nt shape contract: `a` is `[m, k]`, `b` is `[n, k]`, `out` is `[m, n]`.
+pub(crate) fn assert_matmul_nt_shapes(a: Shape, b: Shape, out: Shape) {
+    let (m, k, n) = (a.rows(), a.cols(), b.rows());
+    assert_eq!(
+        k,
+        b.cols(),
+        "matmul_nt: contracted dim mismatch, {a} vs {b}"
+    );
+    let want_out = Shape::new(m, n);
+    assert_eq!(
+        out, want_out,
+        "matmul_nt: out must be {want_out}, got {out}"
+    );
+}

@@ -11,6 +11,7 @@ use bytes::Bytes;
 use crate::gguf::{
     ArrayValue, GgufError, MAGIC, MAX_ARRAY_ELEMENTS, MAX_DIMS, TensorInfo, Value, ValueType,
 };
+use crate::tensor::WeightTensor;
 
 /// Parses a GGUF file eagerly into tables, keeping tensor data in the shared buffer for zero-copy access.
 pub struct GgufFile {
@@ -84,24 +85,25 @@ impl GgufFile {
         })
     }
 
-    /// Slices a tensor's data out of the file zero-copy, bounds-checked against it.
-    pub fn tensor_data(&self, name: &str) -> Result<Bytes, GgufError> {
+    /// Decodes tensor `name` into an f32 [`WeightTensor`] of its stored shape, slicing its data zero-copy and bounds-checked against the file.
+    pub fn weight_tensor(&self, name: &str) -> Result<WeightTensor, GgufError> {
         let info = self
             .tensor(name)
             .ok_or_else(|| GgufError::TensorNotFound(name.into()))?;
-        let nbytes = info
-            .nbytes()
+        let dtype = info
+            .dtype()
             .ok_or_else(|| GgufError::UnsupportedTensorType {
                 name: name.into(),
                 type_id: info.type_id(),
             })?;
+        let shape = info.dims_to_shape();
+        let len = shape.len() * dtype.type_size();
         let offset =
             usize::try_from(info.offset()).map_err(|_overflow| tensor_out_of_bounds(name))?;
         let start = self
             .data_offset
             .checked_add(offset)
             .ok_or_else(|| tensor_out_of_bounds(name))?;
-        let len = usize::try_from(nbytes).map_err(|_overflow| tensor_out_of_bounds(name))?;
         let end = start
             .checked_add(len)
             .ok_or_else(|| tensor_out_of_bounds(name))?;
@@ -110,7 +112,8 @@ impl GgufFile {
             return Err(tensor_out_of_bounds(name));
         }
         let tensor_bytes = self.data.slice(start..end);
-        Ok(tensor_bytes)
+        let weight = WeightTensor::from_gguf_bytes(dtype, shape, tensor_bytes)?;
+        Ok(weight)
     }
 
     pub const fn version(&self) -> u32 {

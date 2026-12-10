@@ -3,11 +3,11 @@
 use std::marker::PhantomData;
 
 use super::assert_matmul_nt_shapes;
-use crate::tensor::ops::dot::{DotProduct, DotProductAutoVec};
-use crate::tensor::ops::mul_add::{Fma, MulAdd, Unfused};
-use crate::tensor::{MatMulNtKernel, TensorView, TensorViewMut, WeightTensor};
+use crate::tensor::dot::{DotProduct, DotProductAutoVec};
+use crate::tensor::dot::{Fma, MulAdd, Unfused};
+use crate::tensor::{MatMulNt, TensorView, TensorViewMut};
 
-/// Computes matmul_nt register-tiled: `ROWS` weight rows per loaded `a` chunk, `TOT_LANES` accumulators per row, raw weights, zero scratch.
+/// Computes matmul_nt register-tiled: `ROWS` weight rows per loaded `a` chunk, `TOT_LANES` accumulators per row.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MatMulNtTiled<A, const ROWS: usize = 2, const TOT_LANES: usize = 16> {
     _strategy: PhantomData<A>,
@@ -21,22 +21,11 @@ pub type MatMulNtTiledUnfused<const ROWS: usize = 2, const TOT_LANES: usize = 16
 pub type MatMulNtTiledFma<const ROWS: usize = 2, const TOT_LANES: usize = 16> =
     MatMulNtTiled<Fma, ROWS, TOT_LANES>;
 
-impl<A: MulAdd, const ROWS: usize, const TOT_LANES: usize> MatMulNtKernel
+impl<A: MulAdd, const ROWS: usize, const TOT_LANES: usize> MatMulNt
     for MatMulNtTiled<A, ROWS, TOT_LANES>
 {
-    type Weights = WeightTensor;
-
-    fn pack(b: WeightTensor) -> WeightTensor {
-        b
-    }
-
-    fn scratch_len(_m: usize, _k: usize, _n: usize) -> usize {
-        0
-    }
-
-    fn matmul_nt(a: TensorView, b: &WeightTensor, out: TensorViewMut, _scratch: &mut [f32]) {
-        let b_view = b.view();
-        matmul_nt_tiled::<A, ROWS, TOT_LANES>(a, b_view, out);
+    fn matmul_nt(a: TensorView, b: TensorView, out: TensorViewMut) {
+        matmul_nt_tiled::<A, ROWS, TOT_LANES>(a, b, out);
     }
 }
 

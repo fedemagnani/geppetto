@@ -2,7 +2,12 @@ use crate::tensor::{Shape, TensorView, TensorViewMut};
 
 /// Multiplies `a @ b` causally in `ikj` order: row `i` sums only over `t < min(n_past + i + 1, k)`, never reading past it.
 #[hotpath::measure]
-pub fn matmul_nn_causal(a: TensorView, b: TensorView, mut out: TensorViewMut, n_past: usize) {
+pub(super) fn matmul_nn_causal(
+    a: TensorView,
+    b: TensorView,
+    mut out: TensorViewMut,
+    n_past: usize,
+) {
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     assert_eq!(
         k,
@@ -35,8 +40,9 @@ pub fn matmul_nn_causal(a: TensorView, b: TensorView, mut out: TensorViewMut, n_
 
 #[cfg(test)]
 mod tests {
+    use super::matmul_nn_causal;
     use crate::tensor::test::{Rng, assert_close, reference_matmul_nt};
-    use crate::tensor::{Shape, TensorView, TensorViewMut, matmul_nn_causal};
+    use crate::tensor::{Shape, TensorView, TensorViewMut};
 
     #[test]
     fn causal_bound_never_reads_past_the_prefix_and_overwrites_stale_output() {

@@ -37,7 +37,7 @@ pub fn norm(
 
 #[cfg(test)]
 mod tests {
-    use crate::tensor::layer::norm;
+    use super::norm;
     use crate::tensor::{Shape, TensorView, TensorViewMut};
 
     #[test]

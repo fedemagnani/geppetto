@@ -23,7 +23,7 @@ hotpath-cpu = ["hotpath/hotpath-cpu"]
 test-utils = []
 
 [[bench]]
-name = "matmul_nt"
+name = "linear"
 harness = false
 required-features = ["test-utils"]
 

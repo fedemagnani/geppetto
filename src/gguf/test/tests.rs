@@ -6,7 +6,7 @@ const F16_ID: u32 = 1;
 const Q8_0_ID: u32 = 8;
 
 #[test]
-fn fixture_file_reads_back_every_value_and_tensor_byte() {
+fn fixture_file_reads_back_every_value_and_tensor() {
     let written_metadata = [
         ("k.u8", Value::U8(7)),
         ("k.i8", Value::I8(-7)),
@@ -27,15 +27,17 @@ fn fixture_file_reads_back_every_value_and_tensor_byte() {
         ),
         ("a.empty", Value::Array(ArrayValue::I64(vec![]))),
     ];
-    let f32_weight = f32_bytes(&[1.0, 2.0, 3.0]);
-    let f16_weight: Vec<u8> = (0..8).collect();
+    let f32_values = [1.0, 2.0, 3.0];
+    let f32_weight = f32_bytes(&f32_values);
+    let f16_exact_values = [1.0, -2.0, 0.5, 4.0];
+    let f16_weight = f16_bytes(&f16_exact_values);
     let mut builder = FixtureBuilder::new().with_alignment(64);
     for (key, value) in &written_metadata {
         builder = builder.kv(key, value.clone());
     }
     let bytes = builder
-        .tensor("f32", &[3], F32_ID, f32_weight.clone())
-        .tensor("f16", &[4], F16_ID, f16_weight.clone())
+        .tensor("f32", &[3], F32_ID, f32_weight)
+        .tensor("f16", &[4], F16_ID, f16_weight)
         .tensor("q8_0", &[32], Q8_0_ID, vec![0; 34])
         .build();
 
@@ -53,19 +55,21 @@ fn fixture_file_reads_back_every_value_and_tensor_byte() {
         64,
         "each tensor must start at the next multiple of general.alignment"
     );
+    let f32_tensor = file.weight_tensor("f32").unwrap();
     assert_eq!(
-        file.tensor_data("f32").unwrap(),
-        f32_weight,
-        "f32 data must read back byte-exact"
+        f32_tensor.data(),
+        &f32_values,
+        "f32 data must decode to the written values"
     );
+    let f16_tensor = file.weight_tensor("f16").unwrap();
     assert_eq!(
-        file.tensor_data("f16").unwrap(),
-        f16_weight,
-        "f16 data must read back byte-exact at two bytes per element"
+        f16_tensor.data(),
+        &f16_exact_values,
+        "f16 data must widen to the written values at two bytes per element"
     );
-    let q8_0_data = file.tensor_data("q8_0");
+    let q8_0_tensor = file.weight_tensor("q8_0");
     let is_unsupported_type_refused = matches!(
-        q8_0_data,
+        q8_0_tensor,
         Err(GgufError::UnsupportedTensorType {
             type_id: Q8_0_ID,
             ..
@@ -165,5 +169,12 @@ fn f32_bytes(values: &[f32]) -> Vec<u8> {
     values
         .iter()
         .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+fn f16_bytes(values: &[f32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|&value| half::f16::from_f32(value).to_le_bytes())
         .collect()
 }

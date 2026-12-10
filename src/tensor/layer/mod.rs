@@ -1,9 +1,0 @@
-//! Provides parametrized layers over views: `norm`, `get_rows` and `linear`.
-
-mod get_rows;
-mod linear;
-mod norm;
-
-pub use get_rows::get_rows;
-pub use linear::linear;
-pub use norm::norm;
