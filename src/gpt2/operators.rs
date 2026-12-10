@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use crate::tensor::attention::{Attention, AttentionComposed};
 use crate::tensor::ffn::{Ffn, FfnComposed};
 use crate::tensor::linear::{Linear, LinearMatMulNt, LinearPackedNeon};
-use crate::tensor::ops::mul::matmul_nt::MatMulNtNaive;
+use crate::tensor::matmul_nt::MatMulNtNaive;
 
 /// Names the operator set one GPT-2 model is built from, one associated type per swappable seam.
 pub trait Gpt2Operators {

@@ -1,12 +1,15 @@
-//! Provides CPU tensors and the ops the GPT-2 forward pass is built from.
+//! Provides CPU tensor views, the swappable operators the GPT-2 forward pass is built from, and the kernels they share.
 
+mod add;
 pub mod attention;
+pub mod dot;
 mod dtype;
 mod error;
 pub mod ffn;
-pub mod layer;
+mod get_rows;
 pub mod linear;
-pub mod ops;
+pub mod matmul_nt;
+mod norm;
 mod shape;
 mod view;
 mod weight;
@@ -14,10 +17,15 @@ mod weight;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test;
 
+pub use add::add;
 pub use dtype::DType;
 pub use error::TensorError;
-pub use ops::add;
-pub use ops::mul::matmul_nt::MatMulNt;
+pub use get_rows::get_rows;
+pub use matmul_nt::MatMulNt;
+pub use norm::norm;
 pub use shape::Shape;
 pub use view::{TensorView, TensorViewMut};
 pub use weight::WeightTensor;
+
+/// Counts the f32 lanes in one 128-bit NEON vector.
+pub(crate) const FLOATS_IN_VECTOR: usize = 4;

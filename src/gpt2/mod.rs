@@ -3,9 +3,9 @@
 mod error;
 mod hparams;
 mod layout;
+mod load;
 mod operators;
 mod sequence;
-mod weights;
 
 #[cfg(test)]
 pub(crate) mod test;
@@ -15,36 +15,61 @@ pub use hparams::HParams;
 use layout::{Gpt2KvCache, Gpt2ScratchRegions};
 pub use operators::{ComposedSlots, CpuNaive, CpuPacked, Gpt2OperatorSlots, Gpt2Operators};
 pub use sequence::Gpt2Sequence;
-use weights::{Gpt2TransformerWeights, Gpt2Weights};
 
 use crate::arena::poison;
-use crate::gguf::GgufFile;
 use crate::tensor::attention::Attention;
 use crate::tensor::ffn::Ffn;
-use crate::tensor::layer::{get_rows, norm};
 use crate::tensor::linear::Linear;
-use crate::tensor::{Shape, TensorView, TensorViewMut, add};
+use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor, add, get_rows, norm};
 
-/// Owns the GPT-2 model's hyperparameters and weights, hides the forward dataflow, exposes `forward`.
+/// Owns the GPT-2 hyperparameters, raw embeddings and norms, and bound operators, hides the forward dataflow, exposes `forward`.
 pub struct Gpt2Model<O: Gpt2Operators = CpuPacked> {
     hparams: HParams,
-    weights: Gpt2Weights<O>,
+    /// Token embeddings `[n_vocab, n_embd]`, kept raw for the row lookup.
+    token_embd: WeightTensor,
+    /// Positional embeddings `[n_ctx, n_embd]`, added to the token embeddings.
+    pos_embd: WeightTensor,
+    output_norm_w: WeightTensor,
+    output_norm_b: WeightTensor,
+    /// Bias-free unembedding `[n_vocab, n_embd]`, tied to `token_embd` when the file omits `output.weight`.
+    unembed: O::Linear,
+    /// Transformer blocks, in evaluation order.
+    blocks: Vec<Gpt2TransformerBlock<O>>,
+}
+
+/// Holds one transformer block: its norm weights and its operators of `O`, the projections and feed-forward block bound to their weights.
+struct Gpt2TransformerBlock<O: Gpt2Operators> {
+    attn_norm_w: WeightTensor,
+    attn_norm_b: WeightTensor,
+    attn_qkv: O::Linear,
+    attention: O::Attention,
+    attn_out: O::Linear,
+    ffn_norm_w: WeightTensor,
+    ffn_norm_b: WeightTensor,
+    ffn: O::Ffn,
 }
 
 impl<O: Gpt2Operators> Gpt2Model<O> {
-    /// Loads the model from a GGUF file, binding its weights into the operators of `O`.
-    pub fn from_gguf(file: &GgufFile) -> Result<Gpt2Model<O>, ModelError> {
-        let hparams = HParams::from_gguf(file)?;
-        let weights = Gpt2Weights::from_gguf(file, &hparams)?;
-        Ok(Gpt2Model { hparams, weights })
-    }
-
     /// Creates an empty sequence (arena + KV cache) sized for this model and the scratch its operators ask for.
     pub fn new_sequence(&self) -> Gpt2Sequence {
-        let n_vocab = self.weights.n_vocab();
+        let n_vocab = self.n_vocab();
         let n_ctx = self.hparams.n_ctx;
-        let operator_scratch_len = self.weights.max_operator_scratch_len(n_ctx);
+        let operator_scratch_len = self.max_operator_scratch_len(n_ctx);
         Gpt2Sequence::new(self.hparams, n_vocab, operator_scratch_len)
+    }
+
+    /// Returns the most scratch any operator asks for: `n_ctx` rows (and positions, for attention) per block operator, one row for the last-position unembed.
+    fn max_operator_scratch_len(&self, n_ctx: usize) -> usize {
+        let unembed_scratch_len = self.unembed.scratch_len(1);
+        let block_scratch_lens = self.blocks.iter().flat_map(|block| {
+            [
+                block.attn_qkv.scratch_len(n_ctx),
+                block.attention.scratch_len(n_ctx, n_ctx),
+                block.attn_out.scratch_len(n_ctx),
+                block.ffn.scratch_len(n_ctx),
+            ]
+        });
+        block_scratch_lens.fold(unembed_scratch_len, usize::max)
     }
 
     /// Forwards `tokens` on top of the sequence's cached positions, returning the last position's logits.
@@ -55,8 +80,7 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         tokens: &[u32],
     ) -> Result<&'s [f32], ModelError> {
         let hparams = self.hparams();
-        let weights = &self.weights;
-        let n_vocab = weights.n_vocab();
+        let n_vocab = self.n_vocab();
         let n_embd = hparams.n_embd;
 
         for &token in tokens {
@@ -88,17 +112,17 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         let (mut regions, mut kv_cache) = sequence.carve();
 
         let mut embeddings = prefix_mut(regions.residual, n_new, n_embd);
-        let token_table = weights.token_embd.view();
+        let token_table = self.token_embd.view();
         get_rows(token_table, tokens, embeddings.reborrow());
-        let pos_embd = weights.pos_embd.data();
+        let pos_embd = self.pos_embd.data();
         let pos_block = &pos_embd[n_past * n_embd..n_kv * n_embd];
         let pos_shape = Shape::new(n_new, n_embd);
         let positions = TensorView::contiguous(pos_block, pos_shape);
         add(embeddings, positions);
 
-        for (layer_index, layer) in weights.layers.iter().enumerate() {
+        for (layer_index, block) in self.blocks.iter().enumerate() {
             self.forward_block(
-                layer,
+                block,
                 layer_index,
                 &mut regions,
                 &mut kv_cache,
@@ -112,8 +136,8 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         let last_row_shape = Shape::new(1, n_embd);
         let last_residual = TensorView::contiguous(last_row, last_row_shape);
         let normed_last_residual = prefix_mut(regions.norm_out, 1, n_embd);
-        let output_norm_w = weights.output_norm_w.view();
-        let output_norm_b = weights.output_norm_b.view();
+        let output_norm_w = self.output_norm_w.view();
+        let output_norm_b = self.output_norm_b.view();
         norm(
             last_residual,
             output_norm_w,
@@ -124,8 +148,7 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
 
         let normed_last_residual = prefix(regions.norm_out, 1, n_embd);
         let logits_out = prefix_mut(regions.logits, 1, n_vocab);
-        weights
-            .output
+        self.unembed
             .eval(normed_last_residual, logits_out, regions.operator_scratch);
 
         let logits: &'s [f32] = regions.logits;
@@ -140,7 +163,7 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
     /// Forwards one transformer block in place on the residual stream, appending its new keys and values to the cache.
     fn forward_block(
         &self,
-        layer: &Gpt2TransformerWeights<O>,
+        block: &Gpt2TransformerBlock<O>,
         layer_index: usize,
         regions: &mut Gpt2ScratchRegions<'_>,
         kv_cache: &mut Gpt2KvCache<'_>,
@@ -155,8 +178,8 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         poison(regions.norm_out);
         let residual = prefix(regions.residual, n_new, n_embd);
         let normed_residual = prefix_mut(regions.norm_out, n_new, n_embd);
-        let attn_norm_w = layer.attn_norm_w.view();
-        let attn_norm_b = layer.attn_norm_b.view();
+        let attn_norm_w = block.attn_norm_w.view();
+        let attn_norm_b = block.attn_norm_b.view();
         norm(
             residual,
             attn_norm_w,
@@ -169,7 +192,7 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         let normed_residual = prefix(regions.norm_out, n_new, n_embd);
         let qkv_out = prefix_mut(regions.qkv, n_new, qkv_width);
         let scratch = &mut *regions.operator_scratch;
-        layer.attn_qkv.eval(normed_residual, qkv_out, scratch);
+        block.attn_qkv.eval(normed_residual, qkv_out, scratch);
 
         let qkv = prefix(regions.qkv, n_new, qkv_width);
         for new_index in 0..n_new {
@@ -186,7 +209,7 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         let values = kv_cache.values(layer_index, n_kv);
         let attn_out = prefix_mut(regions.attn_out, n_new, n_embd);
         let scratch = &mut *regions.operator_scratch;
-        layer
+        block
             .attention
             .eval(queries, keys, values, attn_out, scratch);
 
@@ -194,7 +217,7 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         let attn_out = prefix(regions.attn_out, n_new, n_embd);
         let attn_proj = prefix_mut(regions.proj_out, n_new, n_embd);
         let scratch = &mut *regions.operator_scratch;
-        layer.attn_out.eval(attn_out, attn_proj, scratch);
+        block.attn_out.eval(attn_out, attn_proj, scratch);
 
         let residual = prefix_mut(regions.residual, n_new, n_embd);
         let attn_proj = prefix(regions.proj_out, n_new, n_embd);
@@ -203,8 +226,8 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         poison(regions.norm_out);
         let residual = prefix(regions.residual, n_new, n_embd);
         let normed_residual = prefix_mut(regions.norm_out, n_new, n_embd);
-        let ffn_norm_w = layer.ffn_norm_w.view();
-        let ffn_norm_b = layer.ffn_norm_b.view();
+        let ffn_norm_w = block.ffn_norm_w.view();
+        let ffn_norm_b = block.ffn_norm_b.view();
         norm(
             residual,
             ffn_norm_w,
@@ -217,7 +240,7 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
         let normed_residual = prefix(regions.norm_out, n_new, n_embd);
         let ffn_out = prefix_mut(regions.proj_out, n_new, n_embd);
         let scratch = &mut *regions.operator_scratch;
-        layer.ffn.eval(normed_residual, ffn_out, scratch);
+        block.ffn.eval(normed_residual, ffn_out, scratch);
 
         let residual = prefix_mut(regions.residual, n_new, n_embd);
         let ffn_out = prefix(regions.proj_out, n_new, n_embd);
@@ -226,6 +249,11 @@ impl<O: Gpt2Operators> Gpt2Model<O> {
 
     pub fn hparams(&self) -> &HParams {
         &self.hparams
+    }
+
+    /// Returns the vocabulary size, the token embedding's row count.
+    fn n_vocab(&self) -> usize {
+        self.token_embd.rows()
     }
 }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use geppetto::bench::SampleBudget;
 use geppetto::tensor::linear::{Linear, LinearMatMulNt, LinearPackedNeon};
-use geppetto::tensor::ops::mul::matmul_nt::{
+use geppetto::tensor::matmul_nt::{
     MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtNaive, MatMulNtNeonTiled, MatMulNtTiledFma,
     MatMulNtTiledUnfused,
 };

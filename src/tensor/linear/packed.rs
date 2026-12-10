@@ -4,8 +4,8 @@ use std::arch::aarch64::{float32x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_
 
 use super::{Linear, assert_bias_is_one_row_of};
 use crate::arena::Arena;
-use crate::tensor::ops::FLOATS_IN_VECTOR;
-use crate::tensor::ops::mul::matmul_nt::assert_matmul_nt_shapes;
+use crate::tensor::FLOATS_IN_VECTOR;
+use crate::tensor::matmul_nt::assert_matmul_nt_shapes;
 use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};
 
 /// Owns a panel-packed `[n, k]` weight and its bias, hides the panel format, exposes a NEON-tiled linear.

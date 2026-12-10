@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::marker::PhantomData;
 
 use geppetto::bench::{SampleBudget, Samples};
-use geppetto::tensor::ops::dot::DotProduct;
+use geppetto::tensor::dot::DotProduct;
 use geppetto::tensor::test::Rng;
 
 /// Batches dots per timed call to stay above timer resolution, operands cache-hot.

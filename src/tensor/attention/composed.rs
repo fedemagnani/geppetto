@@ -74,7 +74,7 @@ impl<M: MatMulNt> Attention for AttentionComposed<M> {
 mod tests {
     use super::AttentionComposed;
     use crate::tensor::attention::Attention;
-    use crate::tensor::ops::mul::matmul_nt::MatMulNtNaive;
+    use crate::tensor::matmul_nt::MatMulNtNaive;
     use crate::tensor::{Shape, TensorView, TensorViewMut};
 
     #[test]

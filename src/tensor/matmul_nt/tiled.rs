@@ -3,8 +3,8 @@
 use std::marker::PhantomData;
 
 use super::assert_matmul_nt_shapes;
-use crate::tensor::ops::dot::{DotProduct, DotProductAutoVec};
-use crate::tensor::ops::mul_add::{Fma, MulAdd, Unfused};
+use crate::tensor::dot::{DotProduct, DotProductAutoVec};
+use crate::tensor::dot::{Fma, MulAdd, Unfused};
 use crate::tensor::{MatMulNt, TensorView, TensorViewMut};
 
 /// Computes matmul_nt register-tiled: `ROWS` weight rows per loaded `a` chunk, `TOT_LANES` accumulators per row.

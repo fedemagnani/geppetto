@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 
 use super::assert_matmul_nt_shapes;
-use crate::tensor::ops::dot::{
+use crate::tensor::dot::{
     DEFAULT_LANES, DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductNaive,
 };
 use crate::tensor::{MatMulNt, TensorView, TensorViewMut};

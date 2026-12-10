@@ -3,9 +3,9 @@
 use std::arch::aarch64::{float32x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
 
 use super::assert_matmul_nt_shapes;
-use crate::tensor::ops::FLOATS_IN_VECTOR;
-use crate::tensor::ops::dot::{DotProduct, DotProductAutoVec};
-use crate::tensor::ops::mul_add::Fma;
+use crate::tensor::FLOATS_IN_VECTOR;
+use crate::tensor::dot::Fma;
+use crate::tensor::dot::{DotProduct, DotProductAutoVec};
 use crate::tensor::{MatMulNt, TensorView, TensorViewMut};
 
 /// Computes matmul_nt NEON-tiled: `ROWS` weight rows x `VECS` fused accumulator vectors per tile, `(ROWS + 1) * VECS <= 32`.

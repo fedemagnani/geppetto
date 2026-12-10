@@ -1,5 +1,5 @@
 use super::{Linear, LinearMatMulNt, LinearPackedNeon};
-use crate::tensor::ops::mul::matmul_nt::{
+use crate::tensor::matmul_nt::{
     MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtNaive, MatMulNtNeonTiled, MatMulNtTiledFma,
     MatMulNtTiledUnfused,
 };
