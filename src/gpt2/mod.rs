@@ -13,7 +13,7 @@ pub(crate) mod test;
 pub use error::ModelError;
 pub use hparams::HParams;
 use layout::{Gpt2KvCache, Gpt2ScratchRegions};
-pub use operators::{ComposedSlots, CpuNaive, CpuPacked, Gpt2OperatorSlots, Gpt2Operators};
+pub use operators::{CpuNaive, CpuPacked, Gpt2OperatorSlots, Gpt2Operators};
 pub use sequence::Gpt2Sequence;
 
 use crate::arena::poison;

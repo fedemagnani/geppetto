@@ -39,13 +39,35 @@ impl<A: MulAdd, const TOT_LANES: usize> DotProduct for DotProductAutoVec<A, TOT_
             }
         }
 
-        let mut sum = 0.0f32;
+        let mut tail_sum = 0.0f32;
         for (x, y) in a_tail.iter().zip(b_tail) {
-            sum = A::mul_add(*x, *y, sum);
+            tail_sum = A::mul_add(*x, *y, tail_sum);
         }
-        for lane in acc {
-            sum += lane;
-        }
-        sum
+        let lane_sum = tree_sum_lanes(&acc);
+        lane_sum + tail_sum
     }
+}
+
+/// Tree-reduces a lane array so LLVM emits vector `fadd.4s` + `faddp` instead of a serial scalar `fadd` chain.
+#[inline(always)]
+pub(crate) fn tree_sum_lanes<const LANES: usize>(lanes: &[f32; LANES]) -> f32 {
+    let (quads, remainder) = lanes.as_chunks::<FLOATS_IN_VECTOR>();
+    let mut total = match quads.split_first() {
+        Some((&first, rest)) => {
+            let mut vec_sum = first;
+            for quad in rest {
+                for i in 0..FLOATS_IN_VECTOR {
+                    vec_sum[i] += quad[i];
+                }
+            }
+            let even_pair = vec_sum[0] + vec_sum[2];
+            let odd_pair = vec_sum[1] + vec_sum[3];
+            even_pair + odd_pair
+        }
+        None => 0.0,
+    };
+    for &x in remainder {
+        total += x;
+    }
+    total
 }

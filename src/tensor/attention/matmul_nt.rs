@@ -6,19 +6,23 @@ use super::Attention;
 use super::matmul_nn_causal::matmul_nn_causal;
 use super::softmax::softmax_causal;
 use crate::arena::poison;
+use crate::tensor::matmul_nt::MatMulNtNaive;
 use crate::tensor::{MatMulNt, Shape, TensorView, TensorViewMut};
 
+/// Aliases the unfused naive attention baseline every attention kernel is checked against.
+pub type AttentionNaive = AttentionMatMulNt<MatMulNtNaive>;
+
 /// Owns the head count, hides the per-head `[n_new, n_kv]` score buffer carved from scratch, exposes unfused attention over score kernel `M`.
-pub struct AttentionComposed<M> {
+pub struct AttentionMatMulNt<M> {
     n_head: usize,
     _score_kernel: PhantomData<M>,
 }
 
-impl<M: MatMulNt> Attention for AttentionComposed<M> {
-    fn new(n_head: usize) -> AttentionComposed<M> {
+impl<M: MatMulNt> Attention for AttentionMatMulNt<M> {
+    fn new(n_head: usize) -> AttentionMatMulNt<M> {
         let has_heads = n_head > 0;
         assert!(has_heads, "attention: head count must be non-zero");
-        AttentionComposed {
+        AttentionMatMulNt {
             n_head,
             _score_kernel: PhantomData,
         }
@@ -72,7 +76,7 @@ impl<M: MatMulNt> Attention for AttentionComposed<M> {
 
 #[cfg(test)]
 mod tests {
-    use super::AttentionComposed;
+    use super::AttentionMatMulNt;
     use crate::tensor::attention::Attention;
     use crate::tensor::matmul_nt::MatMulNtNaive;
     use crate::tensor::{Shape, TensorView, TensorViewMut};
@@ -131,7 +135,7 @@ mod tests {
         for (row, q_row) in qkv.chunks_exact_mut(3 * n_embd).zip(q.chunks_exact(n_embd)) {
             row[..n_embd].copy_from_slice(q_row);
         }
-        let attention = AttentionComposed::<MatMulNtNaive>::new(n_head);
+        let attention = AttentionMatMulNt::<MatMulNtNaive>::new(n_head);
         let scratch_len = attention.scratch_len(n_new, n_kv);
         let mut scratch = vec![f32::NAN; scratch_len];
         let mut attn_out = vec![0.0; n_new * n_embd];
