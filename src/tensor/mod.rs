@@ -5,6 +5,7 @@ pub mod attention;
 pub mod dot;
 mod dtype;
 mod error;
+mod exp;
 pub mod ffn;
 mod get_rows;
 pub mod linear;
