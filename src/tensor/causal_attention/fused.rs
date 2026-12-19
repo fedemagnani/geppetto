@@ -268,7 +268,7 @@ fn attend_query_tile<const ROWS: usize>(
     let tile_scores = &mut scratch[..ROWS * n_kv];
     poison(tile_scores);
 
-    let key_groups = shared_bound / KEY_GROUP;
+    let key_groups = max_bound / KEY_GROUP;
     let n_tiled = key_groups * KEY_GROUP;
     for group_index in 0..key_groups {
         let t_base = group_index * KEY_GROUP;
@@ -279,13 +279,7 @@ fn attend_query_tile<const ROWS: usize>(
             tile_scores[dst_base..dst_base + KEY_GROUP].copy_from_slice(row_dots);
         }
     }
-    for t in n_tiled..shared_bound {
-        let k_row = k_h.row(t);
-        for (r, &q_row) in q_rows.iter().enumerate() {
-            tile_scores[r * n_kv + t] = TailDot::dot(q_row, k_row);
-        }
-    }
-    for t in shared_bound..max_bound {
+    for t in n_tiled..max_bound {
         let k_row = k_h.row(t);
         for (r, &q_row) in q_rows.iter().enumerate() {
             let row_bound = (n_past + q_start + r + 1).min(n_kv);
