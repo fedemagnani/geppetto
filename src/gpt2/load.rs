@@ -2,7 +2,7 @@
 
 use crate::gguf::{GgufError, GgufFile};
 use crate::gpt2::{Gpt2Model, Gpt2Operators, Gpt2TransformerBlock, HParams, ModelError};
-use crate::tensor::attention::Attention;
+use crate::tensor::causal_attention::Attention;
 use crate::tensor::ffn::Ffn;
 use crate::tensor::linear::Linear;
 use crate::tensor::{Shape, WeightTensor};

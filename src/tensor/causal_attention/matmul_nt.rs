@@ -77,7 +77,7 @@ impl<M: MatMulNt> Attention for AttentionMatMulNt<M> {
 #[cfg(test)]
 mod tests {
     use super::AttentionMatMulNt;
-    use crate::tensor::attention::Attention;
+    use crate::tensor::causal_attention::Attention;
     use crate::tensor::matmul_nt::MatMulNtNaive;
     use crate::tensor::{Shape, TensorView, TensorViewMut};
 

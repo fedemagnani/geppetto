@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use crate::tensor::attention::{Attention, AttentionFused, AttentionMatMulNt};
+use crate::tensor::causal_attention::{Attention, AttentionFused, AttentionMatMulNt};
 use crate::tensor::ffn::{Ffn, FfnComposed};
 use crate::tensor::linear::{Linear, LinearMatMulNt, LinearPackedNeon};
 use crate::tensor::matmul_nt::MatMulNtNaive;

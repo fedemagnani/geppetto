@@ -1,7 +1,7 @@
 //! Provides CPU tensor views, the swappable operators the GPT-2 forward pass is built from, and the kernels they share.
 
 mod add;
-pub mod attention;
+pub mod causal_attention;
 pub mod dot;
 mod dtype;
 mod error;

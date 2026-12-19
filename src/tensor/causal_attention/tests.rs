@@ -16,7 +16,7 @@ fn every_attention_agrees_with_the_naive_reference() {
 
 #[test]
 fn fused_tile_never_leaks_future_keys_or_values_into_earlier_queries() {
-    // four queries share one Q_ROWS=4 tile; poisoning position 3 with NaN must leave rows 0..3 intact
+    // four queries share one QUERY_TILE_ROWS=4 tile; poisoning position 3 with NaN must leave rows 0..3 intact
     let (n_new, n_kv, n_head, head_dim) = (4, 4, 2, 16);
     let n_embd = n_head * head_dim;
     let mut rng = Rng::new(0xCA05A1);
@@ -45,7 +45,7 @@ fn fused_tile_never_leaks_future_keys_or_values_into_earlier_queries() {
         &got[..earlier_rows_len],
         &expected[..earlier_rows_len],
         1e-4,
-        "queries 0..3 in a Q_ROWS=4 tile must never read position 3's key or value",
+        "queries 0..3 in a QUERY_TILE_ROWS=4 tile must never read position 3's key or value",
     );
 }
 

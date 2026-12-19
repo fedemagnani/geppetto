@@ -29,14 +29,14 @@ const DECODE_STRIDE_PAD: usize = 16;
 type TailDot = DotAutoVecFma<DOT_LANES>;
 
 /// Owns the head count, hides the L1 score tile carved from scratch, exposes safe autovectorized fused attention.
-pub struct AttentionFused<const Q_ROWS: usize = 4> {
+pub struct AttentionFused<const QUERY_TILE_ROWS: usize = 4> {
     n_head: usize,
 }
 
-impl<const Q_ROWS: usize> Attention for AttentionFused<Q_ROWS> {
-    fn new(n_head: usize) -> AttentionFused<Q_ROWS> {
+impl<const QUERY_TILE_ROWS: usize> Attention for AttentionFused<QUERY_TILE_ROWS> {
+    fn new(n_head: usize) -> AttentionFused<QUERY_TILE_ROWS> {
         const {
-            let is_non_empty_tile = Q_ROWS > 0;
+            let is_non_empty_tile = QUERY_TILE_ROWS > 0;
             assert!(is_non_empty_tile);
         }
         let has_heads = n_head > 0;
@@ -44,7 +44,7 @@ impl<const Q_ROWS: usize> Attention for AttentionFused<Q_ROWS> {
         AttentionFused { n_head }
     }
 
-    /// Reserves `n_head` padded rows for row-sequential decode and `Q_ROWS` rows for tiled prefill.
+    /// Reserves `n_head` padded rows for row-sequential decode and `QUERY_TILE_ROWS` rows for tiled prefill.
     fn scratch_len(&self, max_rows: usize, max_positions: usize) -> usize {
         let is_empty = max_rows == 0 || max_positions == 0;
         if is_empty {
@@ -56,7 +56,7 @@ impl<const Q_ROWS: usize> Attention for AttentionFused<Q_ROWS> {
         if is_decode_only {
             decode_len
         } else {
-            let prefill_len = Q_ROWS * max_positions;
+            let prefill_len = QUERY_TILE_ROWS * max_positions;
             decode_len.max(prefill_len)
         }
     }
@@ -95,8 +95,8 @@ impl<const Q_ROWS: usize> Attention for AttentionFused<Q_ROWS> {
             return;
         }
 
-        let full_tiles = n_new / Q_ROWS;
-        let remainder_start = full_tiles * Q_ROWS;
+        let full_tiles = n_new / QUERY_TILE_ROWS;
+        let remainder_start = full_tiles * QUERY_TILE_ROWS;
 
         for head in 0..self.n_head {
             let head_start = head * head_dim;
@@ -106,8 +106,8 @@ impl<const Q_ROWS: usize> Attention for AttentionFused<Q_ROWS> {
             let mut out_h = out.column_block(head_start, head_dim);
 
             for tile_index in 0..full_tiles {
-                let q_start = tile_index * Q_ROWS;
-                attend_query_tile::<Q_ROWS>(
+                let q_start = tile_index * QUERY_TILE_ROWS;
+                attend_query_tile::<QUERY_TILE_ROWS>(
                     q_h, k_h, v_h, &mut out_h, q_start, n_past, scale, scratch,
                 );
             }

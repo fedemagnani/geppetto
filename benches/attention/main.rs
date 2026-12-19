@@ -7,7 +7,9 @@ mod workload;
 use std::time::Duration;
 
 use geppetto::bench::SampleBudget;
-use geppetto::tensor::attention::{Attention, AttentionFused, AttentionMatMulNt, AttentionNaive};
+use geppetto::tensor::causal_attention::{
+    Attention, AttentionFused, AttentionMatMulNt, AttentionNaive,
+};
 use geppetto::tensor::matmul_nt::{
     MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtNeonTiled, MatMulNtTiledFma,
 };
