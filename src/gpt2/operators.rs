@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use crate::tensor::attention::{Attention, AttentionComposed};
+use crate::tensor::causal_attention::{Attention, AttentionFused, AttentionMatMulNt};
 use crate::tensor::ffn::{Ffn, FfnComposed};
 use crate::tensor::linear::{Linear, LinearMatMulNt, LinearPackedNeon};
 use crate::tensor::matmul_nt::MatMulNtNaive;
@@ -28,11 +28,13 @@ impl<L: Linear, F: Ffn, A: Attention> Gpt2Operators for Gpt2OperatorSlots<L, F, 
     type Attention = A;
 }
 
-/// Fills the slots with linear `L`, a feed-forward block composed of `L`, and attention composed over score kernel `M`.
-pub type ComposedSlots<L, M> = Gpt2OperatorSlots<L, FfnComposed<L>, AttentionComposed<M>>;
-
-/// Selects the production CPU operators: panel-packed NEON linears, unfused feed-forward block, unfused attention with naive score dots.
-pub type CpuPacked = ComposedSlots<LinearPackedNeon, MatMulNtNaive>;
+/// Selects the production CPU operators: panel-packed NEON linears, unfused feed-forward block, fused online-softmax attention.
+pub type CpuPacked =
+    Gpt2OperatorSlots<LinearPackedNeon, FfnComposed<LinearPackedNeon>, AttentionFused>;
 
 /// Selects the naive reference operators every other preset is checked against.
-pub type CpuNaive = ComposedSlots<LinearMatMulNt<MatMulNtNaive>, MatMulNtNaive>;
+pub type CpuNaive = Gpt2OperatorSlots<
+    LinearMatMulNt<MatMulNtNaive>,
+    FfnComposed<LinearMatMulNt<MatMulNtNaive>>,
+    AttentionMatMulNt<MatMulNtNaive>,
+>;

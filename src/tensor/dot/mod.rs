@@ -4,7 +4,7 @@ mod autovec;
 mod mul_add;
 mod naive;
 
-pub(crate) use autovec::DEFAULT_LANES;
+pub(crate) use autovec::{DEFAULT_LANES, tree_sum_lanes};
 pub use autovec::{DotAutoVecFma, DotAutoVecUnfused, DotProductAutoVec};
 pub use mul_add::{Fma, MulAdd, Unfused};
 pub use naive::DotProductNaive;

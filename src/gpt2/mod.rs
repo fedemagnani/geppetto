@@ -13,11 +13,11 @@ pub(crate) mod test;
 pub use error::ModelError;
 pub use hparams::HParams;
 use layout::{Gpt2KvCache, Gpt2ScratchRegions};
-pub use operators::{ComposedSlots, CpuNaive, CpuPacked, Gpt2OperatorSlots, Gpt2Operators};
+pub use operators::{CpuNaive, CpuPacked, Gpt2OperatorSlots, Gpt2Operators};
 pub use sequence::Gpt2Sequence;
 
 use crate::arena::poison;
-use crate::tensor::attention::Attention;
+use crate::tensor::causal_attention::Attention;
 use crate::tensor::ffn::Ffn;
 use crate::tensor::linear::Linear;
 use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor, add, get_rows, norm};
