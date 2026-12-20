@@ -1,7 +1,6 @@
 use super::{
     Linear, LinearInnerAutoVecFma, LinearInnerAutoVecUnfused, LinearInnerTiled1dFma,
     LinearInnerTiled1dUnfused, LinearInnerTiled2d, LinearNaive, LinearOuterTiled2d,
-    LinearPackedNeon,
 };
 use crate::tensor::test::{Rng, assert_close, reference_matmul_nt, weight_tensor};
 use crate::tensor::{Shape, TensorView, TensorViewMut};
@@ -24,12 +23,6 @@ fn every_linear_agrees_with_the_naive_reference() {
     assert_linear_agrees_with_naive::<LinearOuterTiled2d<4, 2>>();
     assert_linear_agrees_with_naive::<LinearOuterTiled2d<4, 4>>();
     assert_linear_agrees_with_naive::<LinearOuterTiled2d<6, 4>>();
-    // TODO: temporary until LinearOuterTiled2d replaces LinearPackedNeon in step 4.
-    assert_linear_agrees_with_naive::<LinearPackedNeon<2, 4>>();
-    assert_linear_agrees_with_naive::<LinearPackedNeon<4, 2>>();
-    assert_linear_agrees_with_naive::<LinearPackedNeon<4, 4>>();
-    assert_linear_agrees_with_naive::<LinearPackedNeon<8, 2>>();
-    assert_linear_agrees_with_naive::<LinearPackedNeon<1, 1>>();
 }
 
 /// Checks `L` with a bias on contiguous inputs and without a bias on NaN-bordered strided inputs, over shapes straddling tile boundaries.

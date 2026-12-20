@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 
 use crate::tensor::causal_attention::{Attention, AttentionFused, AttentionNaive};
 use crate::tensor::ffn::{Ffn, FfnComposed};
-use crate::tensor::linear::{Linear, LinearNaive, LinearPackedNeon};
+use crate::tensor::linear::{Linear, LinearNaive, LinearOuterTiled2d};
 
 /// Names the operator set one GPT-2 model is built from, one associated type per swappable seam.
 pub trait Gpt2Operators {
@@ -27,10 +27,9 @@ impl<L: Linear, F: Ffn, A: Attention> Gpt2Operators for Gpt2OperatorSlots<L, F, 
     type Attention = A;
 }
 
-/// Selects the production CPU operators: panel-packed NEON linears, unfused feed-forward block, fused causal attention.
-// TODO: temporary until LinearOuterTiled2d replaces LinearPackedNeon in step 4.
+/// Selects the production CPU operators: 2D outer-product linears with fused bias, unfused feed-forward block, fused causal attention.
 pub type CpuPacked =
-    Gpt2OperatorSlots<LinearPackedNeon, FfnComposed<LinearPackedNeon>, AttentionFused>;
+    Gpt2OperatorSlots<LinearOuterTiled2d, FfnComposed<LinearOuterTiled2d>, AttentionFused>;
 
 /// Selects the naive reference operators every other preset is checked against.
 pub type CpuNaive = Gpt2OperatorSlots<LinearNaive, FfnComposed<LinearNaive>, AttentionNaive>;
