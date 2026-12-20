@@ -8,7 +8,10 @@ mod softmax;
 #[cfg(test)]
 mod tests;
 
-pub use fused::AttentionFused;
+pub use fused::{
+    AttentionFused, attention_scores_inner_autovec_values_outer,
+    attention_scores_inner_tiled_2d_values_outer, attention_scores_outer_packed_k_values_outer,
+};
 pub use naive::AttentionNaive;
 
 use crate::tensor::{TensorView, TensorViewMut};
