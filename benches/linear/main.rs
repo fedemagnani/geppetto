@@ -7,10 +7,9 @@ mod workload;
 use std::time::Duration;
 
 use geppetto::bench::SampleBudget;
-use geppetto::tensor::linear::{Linear, LinearMatMulNt, LinearPackedNeon};
-use geppetto::tensor::matmul_nt::{
-    MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtNaive, MatMulNtNeonTiled, MatMulNtTiledFma,
-    MatMulNtTiledUnfused,
+use geppetto::tensor::linear::{
+    Linear, LinearInnerAutoVecFma, LinearInnerAutoVecUnfused, LinearInnerTiled1dFma,
+    LinearInnerTiled1dUnfused, LinearNaive, LinearPackedNeon,
 };
 
 use crate::common::{Collector, progress_bar, short_type_name};
@@ -32,32 +31,27 @@ const BUDGET: SampleBudget = SampleBudget::new(Duration::from_millis(250), 5, 20
 
 fn main() {
     let mut collector = Collector::default();
-    run_bench::<LinearMatMulNt<MatMulNtNaive>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtAutoVecUnfused<8>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtAutoVecUnfused<16>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtAutoVecUnfused<32>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtAutoVecUnfused<64>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtAutoVecFma<8>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtAutoVecFma<16>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtAutoVecFma<32>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtAutoVecFma<64>>>(&mut collector, &SHAPES);
+    run_bench::<LinearNaive>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerAutoVecUnfused<8>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerAutoVecUnfused<16>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerAutoVecUnfused<32>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerAutoVecUnfused<64>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerAutoVecFma<8>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerAutoVecFma<16>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerAutoVecFma<32>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerAutoVecFma<64>>(&mut collector, &SHAPES);
 
-    run_bench::<LinearMatMulNt<MatMulNtTiledUnfused<2, 16>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtTiledUnfused<4, 4>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtTiledUnfused<4, 8>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtTiledFma<2, 16>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtTiledFma<4, 4>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtTiledFma<4, 8>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtTiledFma<4, 16>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtTiledFma<8, 4>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtTiledFma<8, 8>>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerTiled1dUnfused<2, 16>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerTiled1dUnfused<4, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerTiled1dUnfused<4, 8>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerTiled1dFma<2, 16>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerTiled1dFma<4, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerTiled1dFma<4, 8>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerTiled1dFma<4, 16>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerTiled1dFma<8, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerTiled1dFma<8, 8>>(&mut collector, &SHAPES);
 
-    run_bench::<LinearMatMulNt<MatMulNtNeonTiled<2, 4>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtNeonTiled<4, 2>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtNeonTiled<4, 4>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtNeonTiled<6, 4>>>(&mut collector, &SHAPES);
-    run_bench::<LinearMatMulNt<MatMulNtNeonTiled<8, 2>>>(&mut collector, &SHAPES);
-
+    // TODO: temporary until LinearOuterTiled2d replaces LinearPackedNeon in step 4.
     run_bench::<LinearPackedNeon<2, 4>>(&mut collector, &SHAPES);
     run_bench::<LinearPackedNeon<4, 4>>(&mut collector, &SHAPES);
     run_bench::<LinearPackedNeon<6, 4>>(&mut collector, &SHAPES);

@@ -1,12 +1,14 @@
 //! Defines the [`Linear`] layer seam and its implementations.
 
-mod matmul_nt;
+mod inner;
+mod inner_tiled_1d;
 mod packed;
 
 #[cfg(test)]
 mod tests;
 
-pub use matmul_nt::LinearMatMulNt;
+pub use inner::{LinearInner, LinearInnerAutoVecFma, LinearInnerAutoVecUnfused, LinearNaive};
+pub use inner_tiled_1d::{LinearInnerTiled1d, LinearInnerTiled1dFma, LinearInnerTiled1dUnfused};
 pub use packed::LinearPackedNeon;
 
 use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};
@@ -23,8 +25,20 @@ pub trait Linear {
     fn eval(&self, input: TensorView, out: TensorViewMut, scratch: &mut [f32]);
 }
 
+/// Asserts the linear shape contract: `input` is `[m, k]`, `weight` is `[n, k]`, `out` is `[m, n]`.
+pub(super) fn assert_linear_shapes(input: Shape, weight: Shape, out: Shape) {
+    let (m, k, n) = (input.rows(), input.cols(), weight.rows());
+    let weight_cols = weight.cols();
+    assert_eq!(
+        k, weight_cols,
+        "linear: contracted dim mismatch, {input} vs {weight}"
+    );
+    let want_out = Shape::new(m, n);
+    assert_eq!(out, want_out, "linear: out must be {want_out}, got {out}");
+}
+
 /// Asserts the bias contract: when present, one row with a column per weight row `n`.
-fn assert_bias_is_one_row_of(bias: Option<&WeightTensor>, n: usize) {
+pub(super) fn assert_bias_is_one_row_of(bias: Option<&WeightTensor>, n: usize) {
     let Some(bias) = bias else {
         return;
     };
@@ -34,4 +48,18 @@ fn assert_bias_is_one_row_of(bias: Option<&WeightTensor>, n: usize) {
         bias_shape, want_bias_shape,
         "linear: bias must be {want_bias_shape}, got {bias_shape}"
     );
+}
+
+/// Broadcast-adds a `[1, n]` bias row into every row of `out` when present.
+pub(super) fn add_bias(mut out: TensorViewMut, bias: Option<&WeightTensor>) {
+    let Some(bias) = bias else {
+        return;
+    };
+    let bias_row = bias.data();
+    for r in 0..out.rows() {
+        let out_row = out.row_mut(r);
+        for (slot, &shift) in out_row.iter_mut().zip(bias_row) {
+            *slot += shift;
+        }
+    }
 }

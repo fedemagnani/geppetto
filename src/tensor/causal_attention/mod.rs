@@ -2,14 +2,14 @@
 
 mod fused;
 mod matmul_nn_causal;
-mod matmul_nt;
+mod naive;
 mod softmax;
 
 #[cfg(test)]
 mod tests;
 
 pub use fused::AttentionFused;
-pub use matmul_nt::{AttentionMatMulNt, AttentionNaive};
+pub use naive::AttentionNaive;
 
 use crate::tensor::{TensorView, TensorViewMut};
 

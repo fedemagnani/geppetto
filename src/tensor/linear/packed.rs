@@ -1,11 +1,11 @@
 //! Provides the panel-packed NEON linear layer: `ROWS` weight rows interleaved into one sequential stream once at bind.
+// TODO: temporary until LinearOuterTiled2d replaces LinearPackedNeon in step 4.
 
 use std::arch::aarch64::{float32x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
 
-use super::{Linear, assert_bias_is_one_row_of};
+use super::{Linear, assert_bias_is_one_row_of, assert_linear_shapes};
 use crate::arena::Arena;
 use crate::tensor::FLOATS_IN_VECTOR;
-use crate::tensor::matmul_nt::assert_matmul_nt_shapes;
 use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};
 
 /// Owns a panel-packed `[n, k]` weight and its bias, hides the panel format, exposes a NEON-tiled linear.
@@ -128,7 +128,7 @@ fn matmul_nt_packed<const ROWS: usize, const VECS: usize>(
 ) {
     let (m, k, n) = (a.rows(), a.cols(), b.n);
     let (a_shape, packed_shape, out_shape) = (a.shape(), b.shape(), out.shape());
-    assert_matmul_nt_shapes(a_shape, packed_shape, out_shape);
+    assert_linear_shapes(a_shape, packed_shape, out_shape);
 
     let k_pad = PackedPanels::<ROWS, VECS>::padded_k(k);
     let a_pad = &mut scratch[..m * k_pad];

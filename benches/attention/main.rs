@@ -7,12 +7,7 @@ mod workload;
 use std::time::Duration;
 
 use geppetto::bench::SampleBudget;
-use geppetto::tensor::causal_attention::{
-    Attention, AttentionFused, AttentionMatMulNt, AttentionNaive,
-};
-use geppetto::tensor::matmul_nt::{
-    MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtNeonTiled, MatMulNtTiledFma,
-};
+use geppetto::tensor::causal_attention::{Attention, AttentionFused, AttentionNaive};
 
 use crate::common::{Collector, progress_bar, short_type_name};
 use crate::workload::AttentionWorkload;
@@ -33,11 +28,6 @@ const BUDGET: SampleBudget = SampleBudget::new(Duration::from_millis(200), 5, 20
 fn main() {
     let mut collector = Collector::default();
     run_bench::<AttentionNaive>(&mut collector, &SHAPES);
-    run_bench::<AttentionMatMulNt<MatMulNtAutoVecUnfused<16>>>(&mut collector, &SHAPES);
-    run_bench::<AttentionMatMulNt<MatMulNtAutoVecFma<16>>>(&mut collector, &SHAPES);
-    run_bench::<AttentionMatMulNt<MatMulNtTiledFma<4, 16>>>(&mut collector, &SHAPES);
-    run_bench::<AttentionMatMulNt<MatMulNtNeonTiled<4, 4>>>(&mut collector, &SHAPES);
-
     run_bench::<AttentionFused<1>>(&mut collector, &SHAPES);
     run_bench::<AttentionFused<2>>(&mut collector, &SHAPES);
     run_bench::<AttentionFused<4>>(&mut collector, &SHAPES);
