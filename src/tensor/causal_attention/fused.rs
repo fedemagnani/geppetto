@@ -1,34 +1,19 @@
-//! Provides the fused causal attention: per query tile, causal scores, vectorized softmax and value accumulation run over an L1-resident score scratch slice.
+//! Provides fused causal attention over an L1 score tile: tiled scores, row-wise softmax, strip-accumulated values.
 
 use super::Attention;
 use crate::arena::poison;
 use crate::tensor::FLOATS_IN_VECTOR;
-use crate::tensor::dot::{DotAutoVecFma, DotProduct, tree_sum_lanes};
+use crate::tensor::dot::tree_sum_lanes;
 use crate::tensor::exp::exp_f32;
 use crate::tensor::{Shape, TensorView, TensorViewMut};
 
-/// Counts independent lanes in a 1-row dot tile: 4 NEON vectors.
-const DOT_LANES: usize = FLOATS_IN_VECTOR * 4;
-
-/// Counts key/value rows grouped per inner register tile.
+/// Counts key rows grouped per inner register tile.
 const KEY_GROUP: usize = 4;
 
-/// Counts parallel reduction lanes during softmax max and sum passes.
-const SOFTMAX_LANES: usize = FLOATS_IN_VECTOR * 2;
-
-/// Counts NEON vectors accumulated in registers per query row in `probs @ V`: 4 rows x 4 vecs = 16 regs.
+/// Counts NEON vectors accumulated per output strip.
 const STRIP_VECS: usize = 4;
 
-/// Bounds one `probs @ V` pass to 128 value rows (32 KB at head_dim=64) so `V` stays L1-hot across column strips.
-const VALUE_TILE: usize = 128;
-
-/// Offsets per-head decode score rows by one cacheline so power-of-two `n_kv` never aliases one L1 cache set.
-const DECODE_STRIDE_PAD: usize = 16;
-
-/// Selects the 16-lane FMA autovec dot for remainder key rows.
-type TailDot = DotAutoVecFma<DOT_LANES>;
-
-/// Owns the head count, hides the L1 score tile carved from scratch, exposes safe autovectorized fused attention.
+/// Owns the head count, hides the L1 score tile carved from scratch, exposes fused causal attention.
 pub struct AttentionFused<const QUERY_TILE_ROWS: usize = 4> {
     n_head: usize,
 }
@@ -44,21 +29,10 @@ impl<const QUERY_TILE_ROWS: usize> Attention for AttentionFused<QUERY_TILE_ROWS>
         AttentionFused { n_head }
     }
 
-    /// Reserves `n_head` padded rows for row-sequential decode and `QUERY_TILE_ROWS` rows for tiled prefill.
+    /// Reserves one query tile of `max_positions` scores.
     fn scratch_len(&self, max_rows: usize, max_positions: usize) -> usize {
-        let is_empty = max_rows == 0 || max_positions == 0;
-        if is_empty {
-            return 0;
-        }
-        let decode_stride = max_positions + DECODE_STRIDE_PAD;
-        let decode_len = self.n_head * decode_stride;
-        let is_decode_only = max_rows == 1;
-        if is_decode_only {
-            decode_len
-        } else {
-            let prefill_len = QUERY_TILE_ROWS * max_positions;
-            decode_len.max(prefill_len)
-        }
+        let tile_rows = max_rows.min(QUERY_TILE_ROWS);
+        tile_rows * max_positions
     }
 
     #[hotpath::measure]
@@ -70,7 +44,8 @@ impl<const QUERY_TILE_ROWS: usize> Attention for AttentionFused<QUERY_TILE_ROWS>
         mut out: TensorViewMut,
         scratch: &mut [f32],
     ) {
-        let (n_new, n_embd) = (queries.rows(), queries.cols());
+        let n_new = queries.rows();
+        let n_embd = queries.cols();
         let n_kv = keys.rows();
         assert_attention_shapes(queries, keys, values, &out, self.n_head);
 
@@ -79,21 +54,6 @@ impl<const QUERY_TILE_ROWS: usize> Attention for AttentionFused<QUERY_TILE_ROWS>
         // scale = 1 / sqrt(head_dim)
         let head_dim_sqrt = (head_dim as f32).sqrt();
         let scale = 1.0 / head_dim_sqrt;
-
-        let is_single_token_decode = n_new == 1;
-        if is_single_token_decode {
-            eval_single_query(
-                queries,
-                keys,
-                values,
-                &mut out,
-                self.n_head,
-                head_dim,
-                scale,
-                scratch,
-            );
-            return;
-        }
 
         let full_tiles = n_new / QUERY_TILE_ROWS;
         let remainder_start = full_tiles * QUERY_TILE_ROWS;
@@ -118,7 +78,7 @@ impl<const QUERY_TILE_ROWS: usize> Attention for AttentionFused<QUERY_TILE_ROWS>
     }
 }
 
-/// Asserts the multi-head causal attention shape contract across queries, keys, values and out.
+/// Asserts the causal attention shapes across queries, keys, values and output.
 fn assert_attention_shapes(
     queries: TensorView,
     keys: TensorView,
@@ -126,7 +86,8 @@ fn assert_attention_shapes(
     out: &TensorViewMut,
     n_head: usize,
 ) {
-    let (n_new, n_embd) = (queries.rows(), queries.cols());
+    let n_new = queries.rows();
+    let n_embd = queries.cols();
     let n_kv = keys.rows();
     let is_head_aligned = n_embd.is_multiple_of(n_head);
     assert!(
@@ -138,7 +99,9 @@ fn assert_attention_shapes(
         has_cached_prefix,
         "attention: keys rows {n_kv} must cover queries rows {n_new}"
     );
-    let (keys_shape, values_shape, out_shape) = (keys.shape(), values.shape(), out.shape());
+    let keys_shape = keys.shape();
+    let values_shape = values.shape();
+    let out_shape = out.shape();
     let want_kv_shape = Shape::new(n_kv, n_embd);
     let want_out_shape = Shape::new(n_new, n_embd);
     assert_eq!(
@@ -155,101 +118,7 @@ fn assert_attention_shapes(
     );
 }
 
-/// Evaluates `n_new == 1` decode by sweeping `keys` and `values` row-sequentially across all heads in 4-row groups.
-#[allow(clippy::too_many_arguments)]
-fn eval_single_query(
-    queries: TensorView,
-    keys: TensorView,
-    values: TensorView,
-    out: &mut TensorViewMut,
-    n_head: usize,
-    head_dim: usize,
-    scale: f32,
-    scratch: &mut [f32],
-) {
-    let n_kv = keys.rows();
-    let score_stride = n_kv + DECODE_STRIDE_PAD;
-    let scores = &mut scratch[..n_head * score_stride];
-    poison(scores);
-
-    let q_row = queries.row(0);
-    let key_groups = n_kv / KEY_GROUP;
-    let n_tiled = key_groups * KEY_GROUP;
-
-    for group_index in 0..key_groups {
-        let t_base = group_index * KEY_GROUP;
-        let k_rows: [&[f32]; KEY_GROUP] = std::array::from_fn(|s| keys.row(t_base + s));
-        for head in 0..n_head {
-            let col_start = head * head_dim;
-            let col_end = col_start + head_dim;
-            let q_h = &q_row[col_start..col_end];
-            let k_h: [&[f32]; KEY_GROUP] = std::array::from_fn(|s| &k_rows[s][col_start..col_end]);
-            let [group_scores] = dot_tile::<1, KEY_GROUP, DOT_LANES>(&[q_h], &k_h);
-            let dst_base = head * score_stride + t_base;
-            scores[dst_base..dst_base + KEY_GROUP].copy_from_slice(&group_scores);
-        }
-    }
-    for t in n_tiled..n_kv {
-        let k_row = keys.row(t);
-        for head in 0..n_head {
-            let col_start = head * head_dim;
-            let col_end = col_start + head_dim;
-            let q_h = &q_row[col_start..col_end];
-            let k_h = &k_row[col_start..col_end];
-            scores[head * score_stride + t] = TailDot::dot(q_h, k_h);
-        }
-    }
-
-    for head in 0..n_head {
-        let head_start = head * score_stride;
-        let head_scores = &mut scores[head_start..head_start + n_kv];
-        softmax_scaled_in_place(head_scores, scale);
-    }
-
-    let out_row = out.row_mut(0);
-    out_row.fill(0.0);
-    for group_index in 0..key_groups {
-        let t_base = group_index * KEY_GROUP;
-        let v_rows: [&[f32]; KEY_GROUP] = std::array::from_fn(|s| values.row(t_base + s));
-        for head in 0..n_head {
-            let col_start = head * head_dim;
-            let col_end = col_start + head_dim;
-            let weight_base = head * score_stride + t_base;
-            let [w0, w1, w2, w3] = [
-                scores[weight_base],
-                scores[weight_base + 1],
-                scores[weight_base + 2],
-                scores[weight_base + 3],
-            ];
-            let out_h = &mut out_row[col_start..col_end];
-            let v0 = &v_rows[0][col_start..col_end];
-            let v1 = &v_rows[1][col_start..col_end];
-            let v2 = &v_rows[2][col_start..col_end];
-            let v3 = &v_rows[3][col_start..col_end];
-            for i in 0..head_dim {
-                let acc0 = v0[i].mul_add(w0, out_h[i]);
-                let acc1 = v1[i].mul_add(w1, acc0);
-                let acc2 = v2[i].mul_add(w2, acc1);
-                out_h[i] = v3[i].mul_add(w3, acc2);
-            }
-        }
-    }
-    for t in n_tiled..n_kv {
-        let v_row = values.row(t);
-        for head in 0..n_head {
-            let col_start = head * head_dim;
-            let col_end = col_start + head_dim;
-            let weight = scores[head * score_stride + t];
-            let out_h = &mut out_row[col_start..col_end];
-            let v_h = &v_row[col_start..col_end];
-            for (slot, &v_val) in out_h.iter_mut().zip(v_h) {
-                *slot = v_val.mul_add(weight, *slot);
-            }
-        }
-    }
-}
-
-/// Evaluates `ROWS` causal queries for one head over an L1 score tile `[ROWS, n_kv]` carved from `scratch`.
+/// Evaluates one query tile through tiled scores, causal row softmax, and strip-accumulated values.
 #[allow(clippy::too_many_arguments)]
 fn attend_query_tile<const ROWS: usize>(
     q_h: TensorView,
@@ -262,87 +131,112 @@ fn attend_query_tile<const ROWS: usize>(
     scratch: &mut [f32],
 ) {
     let n_kv = k_h.rows();
+    let first_bound = n_past + q_start + 1;
+    let shared_bound = first_bound.min(n_kv);
+    let tile_end = n_past + q_start + ROWS;
+    let max_bound = tile_end.min(n_kv);
     let q_rows: [&[f32]; ROWS] = std::array::from_fn(|r| q_h.row(q_start + r));
-    let shared_bound = (n_past + q_start + 1).min(n_kv);
-    let max_bound = (n_past + q_start + ROWS).min(n_kv);
-    let tile_scores = &mut scratch[..ROWS * n_kv];
-    poison(tile_scores);
+    let scores = &mut scratch[..ROWS * max_bound];
+    poison(scores);
 
-    let key_groups = max_bound / KEY_GROUP;
-    let n_tiled = key_groups * KEY_GROUP;
-    for group_index in 0..key_groups {
-        let t_base = group_index * KEY_GROUP;
-        let k_rows: [&[f32]; KEY_GROUP] = std::array::from_fn(|s| k_h.row(t_base + s));
-        let block_dots = dot_tile::<ROWS, KEY_GROUP, FLOATS_IN_VECTOR>(&q_rows, &k_rows);
-        for (r, row_dots) in block_dots.iter().enumerate() {
-            let dst_base = r * n_kv + t_base;
-            tile_scores[dst_base..dst_base + KEY_GROUP].copy_from_slice(row_dots);
-        }
-    }
-    for t in n_tiled..max_bound {
-        let k_row = k_h.row(t);
-        for (r, &q_row) in q_rows.iter().enumerate() {
-            let row_bound = (n_past + q_start + r + 1).min(n_kv);
-            if t < row_bound {
-                tile_scores[r * n_kv + t] = TailDot::dot(q_row, k_row);
-            }
-        }
-    }
+    compute_tile_scores::<ROWS>(&q_rows, k_h, max_bound, scores);
 
     for r in 0..ROWS {
-        let row_bound = (n_past + q_start + r + 1).min(n_kv);
-        let row_scores = &mut tile_scores[r * n_kv..r * n_kv + row_bound];
-        softmax_scaled_in_place(row_scores, scale);
+        let causal_end = n_past + q_start + r + 1;
+        let row_bound = causal_end.min(n_kv);
+        let row_offset = r * max_bound;
+        let row_scores = &mut scores[row_offset..row_offset + row_bound];
+        softmax_row_in_place(row_scores, scale);
     }
 
-    let prob_prefixes: [&[f32]; ROWS] =
-        std::array::from_fn(|r| &tile_scores[r * n_kv..r * n_kv + shared_bound]);
-    accumulate_shared_values::<ROWS>(&prob_prefixes, v_h, out_h, q_start, shared_bound);
+    let shared_probs: [&[f32]; ROWS] =
+        std::array::from_fn(|r| &scores[r * max_bound..r * max_bound + shared_bound]);
+    accumulate_value_strips::<ROWS>(&shared_probs, v_h, out_h, q_start, shared_bound);
 
-    for t in shared_bound..max_bound {
-        let v_row = v_h.row(t);
+    for j in shared_bound..max_bound {
+        let v_row = v_h.row(j);
         for r in 0..ROWS {
-            let row_bound = (n_past + q_start + r + 1).min(n_kv);
-            if t < row_bound {
-                let prob = tile_scores[r * n_kv + t];
+            let causal_end = n_past + q_start + r + 1;
+            let row_bound = causal_end.min(n_kv);
+            let is_visible = j < row_bound;
+            if is_visible {
+                let weight = scores[r * max_bound + j];
                 let out_row = out_h.row_mut(q_start + r);
-                for (slot, &v_val) in out_row.iter_mut().zip(v_row) {
-                    *slot = v_val.mul_add(prob, *slot);
+                let out_iter = out_row.iter_mut();
+                for (slot, &v_val) in out_iter.zip(v_row) {
+                    *slot = v_val.mul_add(weight, *slot);
                 }
             }
         }
     }
 }
 
-/// Computes an `M x N` outer block of dot products, keeping one `LANES`-wide accumulator per `(r, s)` pair.
+/// Fills `scores` with `Q_tile @ K[..max_bound]^T` in `ROWS x 4` register tiles.
 #[inline(always)]
-fn dot_tile<const M: usize, const N: usize, const LANES: usize>(
-    a_rows: &[&[f32]; M],
-    b_rows: &[&[f32]; N],
+fn compute_tile_scores<const ROWS: usize>(
+    q_rows: &[&[f32]; ROWS],
+    k_h: TensorView,
+    max_bound: usize,
+    scores: &mut [f32],
+) {
+    let key_groups = max_bound / KEY_GROUP;
+    let n_tiled = key_groups * KEY_GROUP;
+    for group_index in 0..key_groups {
+        let t_base = group_index * KEY_GROUP;
+        let k_rows: [&[f32]; KEY_GROUP] = std::array::from_fn(|c| k_h.row(t_base + c));
+        let block_scores = dot_tile::<ROWS, KEY_GROUP>(q_rows, &k_rows);
+        let block_iter = block_scores.iter();
+        for (r, row_scores) in block_iter.enumerate() {
+            let dst_base = r * max_bound + t_base;
+            scores[dst_base..dst_base + KEY_GROUP].copy_from_slice(row_scores);
+        }
+    }
+    for t in n_tiled..max_bound {
+        let k_row = [k_h.row(t)];
+        let col_scores = dot_tile::<ROWS, 1>(q_rows, &k_row);
+        for r in 0..ROWS {
+            scores[r * max_bound + t] = col_scores[r][0];
+        }
+    }
+}
+
+/// Computes an `M x N` tile of dot products with one 4-lane accumulator per cell.
+#[inline(always)]
+fn dot_tile<const M: usize, const N: usize>(
+    q_rows: &[&[f32]; M],
+    k_rows: &[&[f32]; N],
 ) -> [[f32; N]; M] {
-    let k = a_rows[0].len();
-    for a_row in a_rows {
-        assert_eq!(a_row.len(), k);
+    let dim = q_rows[0].len();
+    for q_row in q_rows {
+        let q_len = q_row.len();
+        assert_eq!(q_len, dim);
     }
-    for b_row in b_rows {
-        assert_eq!(b_row.len(), k);
+    for k_row in k_rows {
+        let k_len = k_row.len();
+        assert_eq!(k_len, dim);
     }
 
-    let n_chunks = k / LANES;
-    let tail_start = n_chunks * LANES;
-    let a_chunks: [&[[f32; LANES]]; M] =
-        std::array::from_fn(|r| &a_rows[r].as_chunks::<LANES>().0[..n_chunks]);
-    let b_chunks: [&[[f32; LANES]]; N] =
-        std::array::from_fn(|s| &b_rows[s].as_chunks::<LANES>().0[..n_chunks]);
+    let n_chunks = dim / FLOATS_IN_VECTOR;
+    let tail_start = n_chunks * FLOATS_IN_VECTOR;
+    let q_chunks: [&[[f32; FLOATS_IN_VECTOR]]; M] = std::array::from_fn(|r| {
+        let (chunks, _q_tail) = q_rows[r].as_chunks::<FLOATS_IN_VECTOR>();
+        &chunks[..n_chunks]
+    });
+    let k_chunks: [&[[f32; FLOATS_IN_VECTOR]]; N] = std::array::from_fn(|c| {
+        let (chunks, _k_tail) = k_rows[c].as_chunks::<FLOATS_IN_VECTOR>();
+        &chunks[..n_chunks]
+    });
 
-    let mut acc = [[[0.0f32; LANES]; N]; M];
+    let mut acc = [[[0.0f32; FLOATS_IN_VECTOR]; N]; M];
     for chunk_index in 0..n_chunks {
-        let a_vecs: [[f32; LANES]; M] = std::array::from_fn(|r| a_chunks[r][chunk_index]);
-        let b_vecs: [[f32; LANES]; N] = std::array::from_fn(|s| b_chunks[s][chunk_index]);
+        let q_vecs: [[f32; FLOATS_IN_VECTOR]; M] =
+            std::array::from_fn(|r| q_chunks[r][chunk_index]);
+        let k_vecs: [[f32; FLOATS_IN_VECTOR]; N] =
+            std::array::from_fn(|c| k_chunks[c][chunk_index]);
         for r in 0..M {
-            for s in 0..N {
-                for lane in 0..LANES {
-                    acc[r][s][lane] = a_vecs[r][lane].mul_add(b_vecs[s][lane], acc[r][s][lane]);
+            for c in 0..N {
+                for lane in 0..FLOATS_IN_VECTOR {
+                    acc[r][c][lane] = q_vecs[r][lane].mul_add(k_vecs[c][lane], acc[r][c][lane]);
                 }
             }
         }
@@ -350,25 +244,29 @@ fn dot_tile<const M: usize, const N: usize, const LANES: usize>(
 
     let mut sums = [[0.0f32; N]; M];
     for r in 0..M {
-        let a_tail = &a_rows[r][tail_start..];
-        for s in 0..N {
-            let b_tail = &b_rows[s][tail_start..];
+        let q_tail = &q_rows[r][tail_start..];
+        for c in 0..N {
+            let k_tail = &k_rows[c][tail_start..];
             let mut tail_total = 0.0f32;
-            for (&x, &y) in a_tail.iter().zip(b_tail) {
-                tail_total = x.mul_add(y, tail_total);
+            let q_tail_iter = q_tail.iter();
+            for (&q_val, &k_val) in q_tail_iter.zip(k_tail) {
+                tail_total = q_val.mul_add(k_val, tail_total);
             }
-            let lane_total = tree_sum_lanes(&acc[r][s]);
-            sums[r][s] = lane_total + tail_total;
+            let lane_total = tree_sum_lanes(&acc[r][c]);
+            sums[r][c] = lane_total + tail_total;
         }
     }
     sums
 }
 
-/// Converts raw `scores` in place into normalized `softmax(scores * scale)` probabilities.
+/// Normalizes one score row in place into `softmax(scores * scale)` probabilities.
 #[inline(always)]
-fn softmax_scaled_in_place(scores: &mut [f32], scale: f32) {
+fn softmax_row_in_place(scores: &mut [f32], scale: f32) {
     // softmax(s)_j = exp((s_j - max) * scale) / sum_l exp((s_l - max) * scale)
-    let max = max_slice(scores);
+    let mut max = f32::NEG_INFINITY;
+    for &score in scores.iter() {
+        max = max.max(score);
+    }
     let is_all_neg_infinity = max == f32::NEG_INFINITY;
     if is_all_neg_infinity {
         scores.fill(0.0);
@@ -378,132 +276,97 @@ fn softmax_scaled_in_place(scores: &mut [f32], scale: f32) {
         let shifted_scaled = (*slot - max) * scale;
         *slot = exp_f32(shifted_scaled);
     }
-    let sum = sum_slice(scores);
-    let has_positive_mass = sum > 0.0;
-    if has_positive_mass {
-        let inv_sum = 1.0 / sum;
-        for slot in scores.iter_mut() {
-            *slot *= inv_sum;
-        }
-    } else {
+    let sum = sum_row(scores);
+    let is_zero_mass = sum <= 0.0;
+    if is_zero_mass {
         scores.fill(0.0);
+        return;
+    }
+    let inv_sum = 1.0 / sum;
+    for slot in scores.iter_mut() {
+        *slot *= inv_sum;
     }
 }
 
-/// Reduces `values` to its maximum across `SOFTMAX_LANES` parallel lanes.
+/// Sums `row` across four parallel NEON lanes with pairwise horizontal reduction.
 #[inline(always)]
-fn max_slice(values: &[f32]) -> f32 {
-    let (chunks, tail) = values.as_chunks::<SOFTMAX_LANES>();
-    let mut max = match chunks.split_first() {
-        Some((&first, rest)) => {
-            let mut lane_max = first;
-            for chunk in rest {
-                for lane in 0..SOFTMAX_LANES {
-                    lane_max[lane] = lane_max[lane].max(chunk[lane]);
-                }
-            }
-            let mut reduced = lane_max[0];
-            for &candidate in &lane_max[1..] {
-                reduced = reduced.max(candidate);
-            }
-            reduced
+fn sum_row(row: &[f32]) -> f32 {
+    let (chunks, tail) = row.as_chunks::<FLOATS_IN_VECTOR>();
+    let mut lane_sum = [0.0f32; FLOATS_IN_VECTOR];
+    for chunk in chunks {
+        for lane in 0..FLOATS_IN_VECTOR {
+            lane_sum[lane] += chunk[lane];
         }
-        None => f32::NEG_INFINITY,
-    };
-    for &value in tail {
-        max = max.max(value);
     }
-    max
-}
-
-/// Sums `values` across `SOFTMAX_LANES` parallel lanes with pairwise tree reduction.
-#[inline(always)]
-fn sum_slice(values: &[f32]) -> f32 {
-    let (chunks, tail) = values.as_chunks::<SOFTMAX_LANES>();
-    let mut sum = match chunks.split_first() {
-        Some((&first, rest)) => {
-            let mut lane_sum = first;
-            for chunk in rest {
-                for lane in 0..SOFTMAX_LANES {
-                    lane_sum[lane] += chunk[lane];
-                }
-            }
-            tree_sum_lanes(&lane_sum)
-        }
-        None => 0.0,
-    };
+    let mut sum = tree_sum_lanes(&lane_sum);
     for &value in tail {
         sum += value;
     }
     sum
 }
 
-/// Accumulates `out = probs @ V[..shared_bound]` in L1-sized `VALUE_TILE` blocks over `STRIP_VECS`-vector register strips.
+/// Accumulates `probs @ V[..n_visible]` into `out_h` one 16-column register strip at a time.
 #[inline(always)]
-fn accumulate_shared_values<const ROWS: usize>(
+fn accumulate_value_strips<const ROWS: usize>(
     probs: &[&[f32]; ROWS],
     v_h: TensorView,
     out_h: &mut TensorViewMut,
     q_start: usize,
-    shared_bound: usize,
+    n_visible: usize,
 ) {
     for prob_row in probs {
-        assert_eq!(prob_row.len(), shared_bound);
+        let prob_len = prob_row.len();
+        assert_eq!(prob_len, n_visible);
     }
     let head_dim = v_h.cols();
     let strip_floats = STRIP_VECS * FLOATS_IN_VECTOR;
     let n_strips = head_dim / strip_floats;
     let tail_start = n_strips * strip_floats;
 
-    for t_base in (0..shared_bound).step_by(VALUE_TILE) {
-        let t_end = (t_base + VALUE_TILE).min(shared_bound);
-        let is_accumulation_tile = t_base > 0;
-        for strip_index in 0..n_strips {
-            let vec_base = strip_index * STRIP_VECS;
-            let mut acc = [[[0.0f32; FLOATS_IN_VECTOR]; STRIP_VECS]; ROWS];
-            if is_accumulation_tile {
-                for (r, acc_row) in acc.iter_mut().enumerate() {
-                    let out_row = out_h.row(q_start + r);
-                    let out_vecs = out_row.as_chunks::<FLOATS_IN_VECTOR>().0;
-                    acc_row.copy_from_slice(&out_vecs[vec_base..vec_base + STRIP_VECS]);
-                }
-            }
-            for t in t_base..t_end {
-                let v_row = v_h.row(t);
-                let v_vecs = v_row.as_chunks::<FLOATS_IN_VECTOR>().0;
-                let v_strip = &v_vecs[vec_base..vec_base + STRIP_VECS];
-                for (acc_row, &prob_row) in acc.iter_mut().zip(probs) {
-                    let weight = prob_row[t];
-                    for (acc_vec, v_vec) in acc_row.iter_mut().zip(v_strip) {
-                        for lane in 0..FLOATS_IN_VECTOR {
-                            acc_vec[lane] = v_vec[lane].mul_add(weight, acc_vec[lane]);
-                        }
+    for strip_index in 0..n_strips {
+        let vec_base = strip_index * STRIP_VECS;
+        let mut acc = [[[0.0f32; FLOATS_IN_VECTOR]; STRIP_VECS]; ROWS];
+        for j in 0..n_visible {
+            let v_row = v_h.row(j);
+            let (v_vecs, _v_tail) = v_row.as_chunks::<FLOATS_IN_VECTOR>();
+            let v_strip = &v_vecs[vec_base..vec_base + STRIP_VECS];
+            let acc_rows = acc.iter_mut();
+            for (acc_row, &prob_row) in acc_rows.zip(probs) {
+                let weight = prob_row[j];
+                let row_vecs = acc_row.iter_mut();
+                for (acc_vec, v_vec) in row_vecs.zip(v_strip) {
+                    for lane in 0..FLOATS_IN_VECTOR {
+                        acc_vec[lane] = v_vec[lane].mul_add(weight, acc_vec[lane]);
                     }
                 }
             }
-            for (r, acc_row) in acc.iter().enumerate() {
-                let out_row = out_h.row_mut(q_start + r);
-                let out_vecs = out_row.as_chunks_mut::<FLOATS_IN_VECTOR>().0;
-                out_vecs[vec_base..vec_base + STRIP_VECS].copy_from_slice(acc_row);
-            }
+        }
+        let finished_rows = acc.iter();
+        for (r, acc_row) in finished_rows.enumerate() {
+            let out_row = out_h.row_mut(q_start + r);
+            let (out_vecs, _out_tail) = out_row.as_chunks_mut::<FLOATS_IN_VECTOR>();
+            out_vecs[vec_base..vec_base + STRIP_VECS].copy_from_slice(acc_row);
         }
     }
 
-    let has_tail = tail_start < head_dim;
-    if has_tail {
-        for r in 0..ROWS {
+    let is_strip_aligned = tail_start == head_dim;
+    if is_strip_aligned {
+        return;
+    }
+    for r in 0..ROWS {
+        let out_row = out_h.row_mut(q_start + r);
+        out_row[tail_start..].fill(0.0);
+    }
+    for j in 0..n_visible {
+        let v_row = v_h.row(j);
+        let v_tail = &v_row[tail_start..];
+        let prob_rows = probs.iter();
+        for (r, &prob_row) in prob_rows.enumerate() {
+            let weight = prob_row[j];
             let out_row = out_h.row_mut(q_start + r);
-            out_row[tail_start..].fill(0.0);
-        }
-        for t in 0..shared_bound {
-            let v_row = v_h.row(t);
-            let v_tail = &v_row[tail_start..];
-            for (r, &prob_row) in probs.iter().enumerate() {
-                let weight = prob_row[t];
-                let out_row = out_h.row_mut(q_start + r);
-                for (slot, &v_val) in out_row[tail_start..].iter_mut().zip(v_tail) {
-                    *slot = v_val.mul_add(weight, *slot);
-                }
+            let out_tail_iter = out_row[tail_start..].iter_mut();
+            for (slot, &v_val) in out_tail_iter.zip(v_tail) {
+                *slot = v_val.mul_add(weight, *slot);
             }
         }
     }

@@ -28,7 +28,7 @@ impl<L: Linear, F: Ffn, A: Attention> Gpt2Operators for Gpt2OperatorSlots<L, F, 
     type Attention = A;
 }
 
-/// Selects the production CPU operators: panel-packed NEON linears, unfused feed-forward block, fused online-softmax attention.
+/// Selects the production CPU operators: panel-packed NEON linears, unfused feed-forward block, fused causal attention.
 pub type CpuPacked =
     Gpt2OperatorSlots<LinearPackedNeon, FfnComposed<LinearPackedNeon>, AttentionFused>;
 
