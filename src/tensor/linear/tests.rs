@@ -38,27 +38,27 @@ fn assert_linear_agrees_with_naive<L: Linear>() {
         (1, 1280, 8),
     ];
     let reassociation_rounding_tolerance = 1e-3;
-    for (m, k, n) in tail_exact_and_mixed_k_shapes {
-        let input = rng.uniform_vec(m * k, 3.0);
-        let weight = rng.uniform_vec(n * k, 3.0);
-        let bias = rng.uniform_vec(n, 3.0);
-        let raw_weight = weight_tensor(&weight, n, k);
-        let raw_bias = weight_tensor(&bias, 1, n);
+    for (n, m, k) in tail_exact_and_mixed_k_shapes {
+        let input = rng.uniform_vec(n * m, 3.0);
+        let weight = rng.uniform_vec(k * m, 3.0);
+        let bias = rng.uniform_vec(k, 3.0);
+        let raw_weight = weight_tensor(&weight, k, m);
+        let raw_bias = weight_tensor(&bias, 1, k);
         let given_bias = Some(raw_bias);
         let biased_linear = L::bind(raw_weight.clone(), given_bias);
-        let scratch_len = biased_linear.scratch_len(m);
+        let scratch_len = biased_linear.scratch_len(n);
         let mut scratch = vec![f32::NAN; scratch_len];
 
-        let mut out = vec![f32::NAN; m * n];
-        let input_shape = Shape::new(m, k);
-        let out_shape = Shape::new(m, n);
+        let mut out = vec![f32::NAN; n * k];
+        let input_shape = Shape::new(n, m);
+        let out_shape = Shape::new(n, k);
         let input_view = TensorView::contiguous(&input, input_shape);
         let out_view = TensorViewMut::contiguous(&mut out, out_shape);
         biased_linear.eval(input_view, out_view, &mut scratch);
 
-        let unshifted_expected = reference_matmul_nt(&input, &weight, m, k, n);
+        let unshifted_expected = reference_matmul_nt(&input, &weight, n, m, k);
         let mut expected = unshifted_expected.clone();
-        for expected_row in expected.chunks_exact_mut(n) {
+        for expected_row in expected.chunks_exact_mut(k) {
             for (slot, &shift) in expected_row.iter_mut().zip(&bias) {
                 *slot += shift;
             }
@@ -68,25 +68,25 @@ fn assert_linear_agrees_with_naive<L: Linear>() {
             &expected,
             reassociation_rounding_tolerance,
             format_args!(
-                "{linear_name} must equal the naive product plus the bias on every row at m={m} k={k} n={n}"
+                "{linear_name} must equal the naive product plus the bias on every row at n={n} m={m} k={k}"
             ),
         );
 
-        let padded_width = k + 2;
-        let mut nan_bordered = vec![f32::NAN; m * padded_width];
+        let padded_width = m + 2;
+        let mut nan_bordered = vec![f32::NAN; n * padded_width];
         for (dst_row, src_row) in nan_bordered
             .chunks_exact_mut(padded_width)
-            .zip(input.chunks_exact(k))
+            .zip(input.chunks_exact(m))
         {
-            dst_row[1..1 + k].copy_from_slice(src_row);
+            dst_row[1..1 + m].copy_from_slice(src_row);
         }
-        let padded_shape = Shape::new(m, padded_width);
+        let padded_shape = Shape::new(n, padded_width);
         let padded_view = TensorView::contiguous(&nan_bordered, padded_shape);
-        let strided_input = padded_view.column_block(1, k);
+        let strided_input = padded_view.column_block(1, m);
         let unbiased_linear = L::bind(raw_weight, None);
-        let unbiased_scratch_len = unbiased_linear.scratch_len(m);
+        let unbiased_scratch_len = unbiased_linear.scratch_len(n);
         let mut unbiased_scratch = vec![f32::NAN; unbiased_scratch_len];
-        let mut strided_out = vec![f32::NAN; m * n];
+        let mut strided_out = vec![f32::NAN; n * k];
         let strided_out_view = TensorViewMut::contiguous(&mut strided_out, out_shape);
         unbiased_linear.eval(strided_input, strided_out_view, &mut unbiased_scratch);
         assert_close(
@@ -94,7 +94,7 @@ fn assert_linear_agrees_with_naive<L: Linear>() {
             &unshifted_expected,
             reassociation_rounding_tolerance,
             format_args!(
-                "{linear_name} must read only the strided column block at m={m} k={k} n={n}"
+                "{linear_name} must read only the strided column block at n={n} m={m} k={k}"
             ),
         );
     }

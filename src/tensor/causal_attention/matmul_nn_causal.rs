@@ -1,6 +1,6 @@
 use crate::tensor::{Shape, TensorView, TensorViewMut};
 
-/// Multiplies `a @ b` causally in `ikj` order: row `i` sums only over `t < min(n_past + i + 1, k)`, never reading past it.
+/// Multiplies `a @ b` causally in `ikj` order: row `i` sums only over `t < min(n_past + i + 1, m)`, never reading past it.
 #[hotpath::measure]
 pub(super) fn matmul_nn_causal(
     a: TensorView,
@@ -8,24 +8,24 @@ pub(super) fn matmul_nn_causal(
     mut out: TensorViewMut,
     n_past: usize,
 ) {
-    let (m, k, n) = (a.rows(), a.cols(), b.cols());
+    let (n, m, k) = (a.rows(), a.cols(), b.cols());
     assert_eq!(
-        k,
+        m,
         b.rows(),
         "matmul_nn: contracted dim mismatch, {} vs {}",
         a.shape(),
         b.shape(),
     );
-    let want_out = Shape::new(m, n);
+    let want_out = Shape::new(n, k);
     assert_eq!(
         out.shape(),
         want_out,
-        "matmul_nn: out must be [{m}, {n}], got {}",
+        "matmul_nn: out must be [{n}, {k}], got {}",
         out.shape(),
     );
 
-    for i in 0..m {
-        let bound = (n_past + i + 1).min(k);
+    for i in 0..n {
+        let bound = (n_past + i + 1).min(m);
         let a_row = a.row(i);
         let out_row = out.row_mut(i);
         out_row.fill(0.0);
@@ -71,28 +71,28 @@ mod tests {
 
     #[test]
     fn matmul_nn_agrees_with_matmul_nt_on_the_transposed_operand() {
-        let (m, k, n) = (3, 4, 2);
+        let (n, m, k) = (3, 4, 2);
         let mut rng = Rng::new(0xD07);
-        let probs = rng.uniform_vec(m * k, 1.0);
-        let v = rng.uniform_vec(k * n, 2.0);
+        let probs = rng.uniform_vec(n * m, 1.0);
+        let v = rng.uniform_vec(m * k, 2.0);
 
-        let mut v_transposed = vec![0.0f32; n * k];
-        for r in 0..k {
-            for c in 0..n {
-                v_transposed[c * k + r] = v[r * n + c];
+        let mut v_transposed = vec![0.0f32; k * m];
+        for r in 0..m {
+            for c in 0..k {
+                v_transposed[c * m + r] = v[r * k + c];
             }
         }
-        let expected = reference_matmul_nt(&probs, &v_transposed, m, k, n);
+        let expected = reference_matmul_nt(&probs, &v_transposed, n, m, k);
 
-        let mut out = vec![0.0f32; m * n];
-        let n_past_covering_all_of_k = k;
-        let probs_shape = Shape::new(m, k);
-        let v_shape = Shape::new(k, n);
-        let out_shape = Shape::new(m, n);
+        let mut out = vec![0.0f32; n * k];
+        let n_past_covering_all_of_m = m;
+        let probs_shape = Shape::new(n, m);
+        let v_shape = Shape::new(m, k);
+        let out_shape = Shape::new(n, k);
         let probs_view = TensorView::contiguous(&probs, probs_shape);
         let v_view = TensorView::contiguous(&v, v_shape);
         let out_view = TensorViewMut::contiguous(&mut out, out_shape);
-        matmul_nn_causal(probs_view, v_view, out_view, n_past_covering_all_of_k);
+        matmul_nn_causal(probs_view, v_view, out_view, n_past_covering_all_of_m);
         assert_close(
             &out,
             &expected,

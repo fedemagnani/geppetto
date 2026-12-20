@@ -20,6 +20,6 @@ pub trait Ffn {
     /// Returns the scratch len in floats one call of up to `max_rows` input rows needs, 0 if none.
     fn scratch_len(&self, max_rows: usize) -> usize;
 
-    /// Evaluates the block on `input [m, n_embd]` into `out [m, n_embd]` with at least [`scratch_len(m)`](Ffn::scratch_len) floats of write-before-read scratch, allocating nothing.
+    /// Evaluates the block on `input [n, n_embd]` into `out [n, n_embd]` with at least [`scratch_len(n)`](Ffn::scratch_len) floats of write-before-read scratch, allocating nothing.
     fn eval(&self, input: TensorView, out: TensorViewMut, scratch: &mut [f32]);
 }

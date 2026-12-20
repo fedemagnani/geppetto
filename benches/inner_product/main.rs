@@ -35,7 +35,7 @@ fn run_bench<I: InnerProduct>(collector: &mut Collector, lengths: &[usize]) {
     let lengths_count = lengths.len();
     let bar = progress_bar(&name, lengths_count);
     for &len in lengths {
-        let label = format!("k = {len}");
+        let label = format!("m = {len}");
         let bar_label = label.clone();
         bar.set_message(bar_label);
         let workload = InnerProductWorkload::<I>::new(len);

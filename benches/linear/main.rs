@@ -15,7 +15,7 @@ use geppetto::tensor::linear::{
 use crate::common::{Collector, progress_bar, short_type_name};
 use crate::workload::LinearWorkload;
 
-/// Lists the `(m, k, n)` matmuls one GPT-2 large layer stack issues: decode rows (`m = 1`) for qkv, attn-proj, mlp-up, mlp-down, unembed, then qkv and mlp-up at a prefill tile.
+/// Lists the `(n, m, k)` matmuls one GPT-2 large layer stack issues: decode rows (`n = 1`) for qkv, attn-proj, mlp-up, mlp-down, unembed, then qkv and mlp-up at a prefill tile.
 const SHAPES: [(usize, usize, usize); 7] = [
     (1, 1280, 3840),
     (1, 1280, 1280),
@@ -58,12 +58,12 @@ fn run_bench<L: Linear>(collector: &mut Collector, shapes: &[(usize, usize, usiz
     let type_name = std::any::type_name::<L>();
     let name = short_type_name(type_name);
     let bar = progress_bar(&name, shapes.len());
-    for &(m, k, n) in shapes {
-        let label = format!("[{m}, {k}] @ [{k}, {n}]");
+    for &(n, m, k) in shapes {
+        let label = format!("[{n}, {m}] @ [{m}, {k}]");
         bar.set_message(label.clone());
-        let workload = LinearWorkload::<L>::new(m, k, n);
+        let workload = LinearWorkload::<L>::new(n, m, k);
         let samples = workload.compute_samples(BUDGET);
-        let flops = (2 * m * k * n) as f64;
+        let flops = (2 * n * m * k) as f64;
         collector.record(&name, label, flops, &samples);
         bar.inc(1);
     }

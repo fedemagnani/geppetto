@@ -200,12 +200,12 @@ fn compute_tile_scores<const ROWS: usize>(
     }
 }
 
-/// Computes an `M x N` tile of dot products with one 4-lane accumulator per cell.
+/// Computes an `N x K` tile of dot products with one 4-lane accumulator per cell.
 #[inline(always)]
-fn dot_tile<const M: usize, const N: usize>(
-    q_rows: &[&[f32]; M],
-    k_rows: &[&[f32]; N],
-) -> [[f32; N]; M] {
+fn dot_tile<const N: usize, const K: usize>(
+    q_rows: &[&[f32]; N],
+    k_rows: &[&[f32]; K],
+) -> [[f32; K]; N] {
     let dim = q_rows[0].len();
     for q_row in q_rows {
         let q_len = q_row.len();
@@ -218,23 +218,23 @@ fn dot_tile<const M: usize, const N: usize>(
 
     let n_chunks = dim / FLOATS_IN_VECTOR;
     let tail_start = n_chunks * FLOATS_IN_VECTOR;
-    let q_chunks: [&[[f32; FLOATS_IN_VECTOR]]; M] = std::array::from_fn(|r| {
+    let q_chunks: [&[[f32; FLOATS_IN_VECTOR]]; N] = std::array::from_fn(|r| {
         let (chunks, _q_tail) = q_rows[r].as_chunks::<FLOATS_IN_VECTOR>();
         &chunks[..n_chunks]
     });
-    let k_chunks: [&[[f32; FLOATS_IN_VECTOR]]; N] = std::array::from_fn(|c| {
+    let k_chunks: [&[[f32; FLOATS_IN_VECTOR]]; K] = std::array::from_fn(|c| {
         let (chunks, _k_tail) = k_rows[c].as_chunks::<FLOATS_IN_VECTOR>();
         &chunks[..n_chunks]
     });
 
-    let mut acc = [[[0.0f32; FLOATS_IN_VECTOR]; N]; M];
+    let mut acc = [[[0.0f32; FLOATS_IN_VECTOR]; K]; N];
     for chunk_index in 0..n_chunks {
-        let q_vecs: [[f32; FLOATS_IN_VECTOR]; M] =
+        let q_vecs: [[f32; FLOATS_IN_VECTOR]; N] =
             std::array::from_fn(|r| q_chunks[r][chunk_index]);
-        let k_vecs: [[f32; FLOATS_IN_VECTOR]; N] =
+        let k_vecs: [[f32; FLOATS_IN_VECTOR]; K] =
             std::array::from_fn(|c| k_chunks[c][chunk_index]);
-        for r in 0..M {
-            for c in 0..N {
+        for r in 0..N {
+            for c in 0..K {
                 for lane in 0..FLOATS_IN_VECTOR {
                     acc[r][c][lane] = q_vecs[r][lane].mul_add(k_vecs[c][lane], acc[r][c][lane]);
                 }
@@ -242,10 +242,10 @@ fn dot_tile<const M: usize, const N: usize>(
         }
     }
 
-    let mut sums = [[0.0f32; N]; M];
-    for r in 0..M {
+    let mut sums = [[0.0f32; K]; N];
+    for r in 0..N {
         let q_tail = &q_rows[r][tail_start..];
-        for c in 0..N {
+        for c in 0..K {
             let k_tail = &k_rows[c][tail_start..];
             let mut tail_total = 0.0f32;
             let q_tail_iter = q_tail.iter();

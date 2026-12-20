@@ -24,9 +24,9 @@ pub type LinearInnerProductAutoVec<const TOT_LANES: usize = DEFAULT_LANES> =
 
 impl<I: InnerProduct> Linear for LinearInnerProduct<I> {
     fn bind(weight: WeightTensor, bias: Option<WeightTensor>) -> LinearInnerProduct<I> {
-        let n = weight.rows();
+        let k = weight.rows();
         let given_bias = bias.as_ref();
-        assert_bias_is_one_row_of(given_bias, n);
+        assert_bias_is_one_row_of(given_bias, k);
         LinearInnerProduct {
             weight,
             bias,
@@ -44,8 +44,8 @@ impl<I: InnerProduct> Linear for LinearInnerProduct<I> {
         let (input_shape, weight_shape, out_shape) = (input.shape(), weight.shape(), out.shape());
         assert_linear_shapes(input_shape, weight_shape, out_shape);
 
-        let m = input.rows();
-        for i in 0..m {
+        let n = input.rows();
+        for i in 0..n {
             let input_row = input.row(i);
             let out_row = out.row_mut(i);
             for (j, slot) in out_row.iter_mut().enumerate() {
