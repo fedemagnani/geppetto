@@ -9,15 +9,17 @@ use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};
 const SINGLE_ROW_K_STREAMS: usize = 4;
 
 /// Evaluates a linear layer via 2D-tiled outer products (`M_TILE x 4*N_VECS`) with fused bias: owns the packed strip panels, hides outer-product tiling, exposes a zero-scratch linear.
-pub struct LinearOuterTiled2d<const M_TILE: usize = 4, const N_VECS: usize = 4> {
+pub struct LinearOuterProductTiled2d<const M_TILE: usize = 4, const N_VECS: usize = 4> {
     panels: PackedStripPanels<N_VECS>,
 }
 
-impl<const M_TILE: usize, const N_VECS: usize> Linear for LinearOuterTiled2d<M_TILE, N_VECS> {
+impl<const M_TILE: usize, const N_VECS: usize> Linear
+    for LinearOuterProductTiled2d<M_TILE, N_VECS>
+{
     fn bind(
         weight: WeightTensor,
         bias: Option<WeightTensor>,
-    ) -> LinearOuterTiled2d<M_TILE, N_VECS> {
+    ) -> LinearOuterProductTiled2d<M_TILE, N_VECS> {
         const {
             let is_non_empty_tile = M_TILE > 0 && N_VECS > 0;
             assert!(is_non_empty_tile);
@@ -26,7 +28,7 @@ impl<const M_TILE: usize, const N_VECS: usize> Linear for LinearOuterTiled2d<M_T
         let given_bias = bias.as_ref();
         assert_bias_is_one_row_of(given_bias, n);
         let panels = PackedStripPanels::pack(weight, bias);
-        LinearOuterTiled2d { panels }
+        LinearOuterProductTiled2d { panels }
     }
 
     fn scratch_len(&self, _max_rows: usize) -> usize {

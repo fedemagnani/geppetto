@@ -4,7 +4,7 @@ use super::Attention;
 use super::matmul_nn_causal::matmul_nn_causal;
 use super::softmax::softmax_causal;
 use crate::arena::poison;
-use crate::tensor::inner_product::{InnerNaive, InnerProduct};
+use crate::tensor::inner_product::{InnerProduct, InnerProductNaive};
 use crate::tensor::{Shape, TensorView, TensorViewMut};
 
 /// Evaluates naive unfused causal attention: owns the head count, hides the per-head score buffer carved from scratch, exposes the reference [`Attention`].
@@ -55,7 +55,7 @@ impl Attention for AttentionNaive {
                 let score_row = &mut scores[row_start..row_start + n_kv];
                 for (j, slot) in score_row.iter_mut().enumerate() {
                     let k_row = k_h.row(j);
-                    let raw_score = InnerNaive::eval(q_row, k_row);
+                    let raw_score = InnerProductNaive::eval(q_row, k_row);
                     *slot = raw_score * scale;
                 }
             }

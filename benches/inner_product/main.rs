@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use geppetto::bench::SampleBudget;
 use geppetto::tensor::inner_product::{
-    InnerAutoVecFma, InnerAutoVecUnfused, InnerNaive, InnerProduct,
+    InnerProduct, InnerProductAutoVecFma, InnerProductAutoVecUnfused, InnerProductNaive,
 };
 
 use crate::common::{Collector, progress_bar, short_type_name};
@@ -22,15 +22,15 @@ const BUDGET: SampleBudget = SampleBudget::new(Duration::from_millis(250), 5, 20
 
 fn main() {
     let mut collector = Collector::default();
-    run_bench::<InnerNaive>(&mut collector, &LENGTHS);
-    run_bench::<InnerAutoVecUnfused<8>>(&mut collector, &LENGTHS);
-    run_bench::<InnerAutoVecUnfused<16>>(&mut collector, &LENGTHS);
-    run_bench::<InnerAutoVecUnfused<32>>(&mut collector, &LENGTHS);
-    run_bench::<InnerAutoVecUnfused<64>>(&mut collector, &LENGTHS);
-    run_bench::<InnerAutoVecFma<8>>(&mut collector, &LENGTHS);
-    run_bench::<InnerAutoVecFma<16>>(&mut collector, &LENGTHS);
-    run_bench::<InnerAutoVecFma<32>>(&mut collector, &LENGTHS);
-    run_bench::<InnerAutoVecFma<64>>(&mut collector, &LENGTHS);
+    run_bench::<InnerProductNaive>(&mut collector, &LENGTHS);
+    run_bench::<InnerProductAutoVecUnfused<8>>(&mut collector, &LENGTHS);
+    run_bench::<InnerProductAutoVecUnfused<16>>(&mut collector, &LENGTHS);
+    run_bench::<InnerProductAutoVecUnfused<32>>(&mut collector, &LENGTHS);
+    run_bench::<InnerProductAutoVecUnfused<64>>(&mut collector, &LENGTHS);
+    run_bench::<InnerProductAutoVecFma<8>>(&mut collector, &LENGTHS);
+    run_bench::<InnerProductAutoVecFma<16>>(&mut collector, &LENGTHS);
+    run_bench::<InnerProductAutoVecFma<32>>(&mut collector, &LENGTHS);
+    run_bench::<InnerProductAutoVecFma<64>>(&mut collector, &LENGTHS);
     collector.print_table();
 }
 

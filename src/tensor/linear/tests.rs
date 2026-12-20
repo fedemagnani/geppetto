@@ -1,28 +1,29 @@
 use super::{
-    Linear, LinearInnerAutoVecFma, LinearInnerAutoVecUnfused, LinearInnerTiled1dFma,
-    LinearInnerTiled1dUnfused, LinearInnerTiled2d, LinearNaive, LinearOuterTiled2d,
+    Linear, LinearInnerProductAutoVecFma, LinearInnerProductAutoVecUnfused,
+    LinearInnerProductNaive, LinearInnerProductTiled1dFma, LinearInnerProductTiled1dUnfused,
+    LinearInnerProductTiled2d, LinearOuterProductTiled2d,
 };
 use crate::tensor::test::{Rng, assert_close, reference_matmul_nt, weight_tensor};
 use crate::tensor::{Shape, TensorView, TensorViewMut};
 
 #[test]
 fn every_linear_agrees_with_the_naive_reference() {
-    assert_linear_agrees_with_naive::<LinearNaive>();
-    assert_linear_agrees_with_naive::<LinearInnerAutoVecUnfused>();
-    assert_linear_agrees_with_naive::<LinearInnerAutoVecFma>();
-    assert_linear_agrees_with_naive::<LinearInnerTiled1dUnfused<4, 4>>();
-    assert_linear_agrees_with_naive::<LinearInnerTiled1dFma<4, 4>>();
-    assert_linear_agrees_with_naive::<LinearInnerTiled1dFma<2, 16>>();
-    assert_linear_agrees_with_naive::<LinearInnerTiled1dFma<4, 8>>();
-    assert_linear_agrees_with_naive::<LinearInnerTiled1dFma<8, 8>>();
-    assert_linear_agrees_with_naive::<LinearInnerTiled1dFma<1, 1>>();
-    assert_linear_agrees_with_naive::<LinearInnerTiled2d<1, 1>>();
-    assert_linear_agrees_with_naive::<LinearInnerTiled2d<2, 4>>();
-    assert_linear_agrees_with_naive::<LinearInnerTiled2d<4, 4>>();
-    assert_linear_agrees_with_naive::<LinearOuterTiled2d<1, 1>>();
-    assert_linear_agrees_with_naive::<LinearOuterTiled2d<4, 2>>();
-    assert_linear_agrees_with_naive::<LinearOuterTiled2d<4, 4>>();
-    assert_linear_agrees_with_naive::<LinearOuterTiled2d<6, 4>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductNaive>();
+    assert_linear_agrees_with_naive::<LinearInnerProductAutoVecUnfused>();
+    assert_linear_agrees_with_naive::<LinearInnerProductAutoVecFma>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dUnfused<4, 4>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dFma<4, 4>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dFma<2, 16>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dFma<4, 8>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dFma<8, 8>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dFma<1, 1>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled2d<1, 1>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled2d<2, 4>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled2d<4, 4>>();
+    assert_linear_agrees_with_naive::<LinearOuterProductTiled2d<1, 1>>();
+    assert_linear_agrees_with_naive::<LinearOuterProductTiled2d<4, 2>>();
+    assert_linear_agrees_with_naive::<LinearOuterProductTiled2d<4, 4>>();
+    assert_linear_agrees_with_naive::<LinearOuterProductTiled2d<6, 4>>();
 }
 
 /// Checks `L` with a bias on contiguous inputs and without a bias on NaN-bordered strided inputs, over shapes straddling tile boundaries.

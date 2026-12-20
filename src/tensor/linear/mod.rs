@@ -1,17 +1,22 @@
 //! Defines the [`Linear`] layer seam and its implementations.
 
-mod inner;
-mod inner_tiled_1d;
-mod inner_tiled_2d;
-mod outer_tiled_2d;
+mod inner_product;
+mod inner_product_tiled_1d;
+mod inner_product_tiled_2d;
+mod outer_product_tiled_2d;
 
 #[cfg(test)]
 mod tests;
 
-pub use inner::{LinearInner, LinearInnerAutoVecFma, LinearInnerAutoVecUnfused, LinearNaive};
-pub use inner_tiled_1d::{LinearInnerTiled1d, LinearInnerTiled1dFma, LinearInnerTiled1dUnfused};
-pub use inner_tiled_2d::LinearInnerTiled2d;
-pub use outer_tiled_2d::LinearOuterTiled2d;
+pub use inner_product::{
+    LinearInnerProduct, LinearInnerProductAutoVecFma, LinearInnerProductAutoVecUnfused,
+    LinearInnerProductNaive,
+};
+pub use inner_product_tiled_1d::{
+    LinearInnerProductTiled1d, LinearInnerProductTiled1dFma, LinearInnerProductTiled1dUnfused,
+};
+pub use inner_product_tiled_2d::LinearInnerProductTiled2d;
+pub use outer_product_tiled_2d::LinearOuterProductTiled2d;
 
 use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};
 

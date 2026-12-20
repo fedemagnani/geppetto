@@ -13,18 +13,19 @@ pub(crate) const DEFAULT_LANES: usize = FLOATS_IN_VECTOR * ACC_VECTORS;
 
 /// Evaluates the inner product over `TOT_LANES` independent partial sums via `A`, so LLVM can autovectorize it.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct InnerAutoVec<A, const TOT_LANES: usize = DEFAULT_LANES> {
+pub struct InnerProductAutoVec<A, const TOT_LANES: usize = DEFAULT_LANES> {
     _strategy: PhantomData<A>,
 }
 
-/// Aliases [`InnerAutoVec`] with unfused lanes.
-pub type InnerAutoVecUnfused<const TOT_LANES: usize = DEFAULT_LANES> =
-    InnerAutoVec<Unfused, TOT_LANES>;
+/// Aliases [`InnerProductAutoVec`] with unfused lanes.
+pub type InnerProductAutoVecUnfused<const TOT_LANES: usize = DEFAULT_LANES> =
+    InnerProductAutoVec<Unfused, TOT_LANES>;
 
-/// Aliases [`InnerAutoVec`] with fused lanes.
-pub type InnerAutoVecFma<const TOT_LANES: usize = DEFAULT_LANES> = InnerAutoVec<Fma, TOT_LANES>;
+/// Aliases [`InnerProductAutoVec`] with fused lanes.
+pub type InnerProductAutoVecFma<const TOT_LANES: usize = DEFAULT_LANES> =
+    InnerProductAutoVec<Fma, TOT_LANES>;
 
-impl<A: MulAdd, const TOT_LANES: usize> InnerProduct for InnerAutoVec<A, TOT_LANES> {
+impl<A: MulAdd, const TOT_LANES: usize> InnerProduct for InnerProductAutoVec<A, TOT_LANES> {
     #[inline(always)]
     fn eval(a: &[f32], b: &[f32]) -> f32 {
         let (a_chunks, a_tail) = a.as_chunks::<TOT_LANES>();

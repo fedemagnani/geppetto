@@ -4,34 +4,35 @@ use std::marker::PhantomData;
 
 use super::{Linear, add_bias, assert_bias_is_one_row_of, assert_linear_shapes};
 use crate::tensor::inner_product::{
-    DEFAULT_LANES, InnerAutoVecFma, InnerAutoVecUnfused, InnerNaive, InnerProduct,
+    DEFAULT_LANES, InnerProduct, InnerProductAutoVecFma, InnerProductAutoVecUnfused,
+    InnerProductNaive,
 };
 use crate::tensor::{TensorView, TensorViewMut, WeightTensor};
 
 /// Evaluates a linear layer via pointwise inner products: owns the raw weight-and-bias tensors, hides inner-product kernel `I`, exposes a zero-scratch linear.
-pub struct LinearInner<I = InnerNaive> {
+pub struct LinearInnerProduct<I = InnerProductNaive> {
     weight: WeightTensor,
     bias: Option<WeightTensor>,
     _inner: PhantomData<I>,
 }
 
 /// Aliases the naive reference linear every other linear kernel is checked against.
-pub type LinearNaive = LinearInner<InnerNaive>;
+pub type LinearInnerProductNaive = LinearInnerProduct<InnerProductNaive>;
 
-/// Aliases [`LinearInner`] with unfused autovectorized inner products.
-pub type LinearInnerAutoVecUnfused<const TOT_LANES: usize = DEFAULT_LANES> =
-    LinearInner<InnerAutoVecUnfused<TOT_LANES>>;
+/// Aliases [`LinearInnerProduct`] with unfused autovectorized inner products.
+pub type LinearInnerProductAutoVecUnfused<const TOT_LANES: usize = DEFAULT_LANES> =
+    LinearInnerProduct<InnerProductAutoVecUnfused<TOT_LANES>>;
 
-/// Aliases [`LinearInner`] with fused FMA autovectorized inner products.
-pub type LinearInnerAutoVecFma<const TOT_LANES: usize = DEFAULT_LANES> =
-    LinearInner<InnerAutoVecFma<TOT_LANES>>;
+/// Aliases [`LinearInnerProduct`] with fused FMA autovectorized inner products.
+pub type LinearInnerProductAutoVecFma<const TOT_LANES: usize = DEFAULT_LANES> =
+    LinearInnerProduct<InnerProductAutoVecFma<TOT_LANES>>;
 
-impl<I: InnerProduct> Linear for LinearInner<I> {
-    fn bind(weight: WeightTensor, bias: Option<WeightTensor>) -> LinearInner<I> {
+impl<I: InnerProduct> Linear for LinearInnerProduct<I> {
+    fn bind(weight: WeightTensor, bias: Option<WeightTensor>) -> LinearInnerProduct<I> {
         let n = weight.rows();
         let given_bias = bias.as_ref();
         assert_bias_is_one_row_of(given_bias, n);
-        LinearInner {
+        LinearInnerProduct {
             weight,
             bias,
             _inner: PhantomData,

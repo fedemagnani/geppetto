@@ -2,20 +2,22 @@
 
 use super::{Linear, add_bias, assert_bias_is_one_row_of, assert_linear_shapes};
 use crate::tensor::FLOATS_IN_VECTOR;
-use crate::tensor::inner_product::{Fma, InnerAutoVec, InnerProduct, tree_sum_lanes};
+use crate::tensor::inner_product::{Fma, InnerProduct, InnerProductAutoVec, tree_sum_lanes};
 use crate::tensor::{TensorView, TensorViewMut, WeightTensor};
 
 /// Evaluates a linear layer via 2D-tiled inner products (`M_TILE x N_TILE`): owns the raw weight-and-bias tensors, hides 2D register tiling, exposes a zero-scratch linear.
-pub struct LinearInnerTiled2d<const M_TILE: usize = 4, const N_TILE: usize = 4> {
+pub struct LinearInnerProductTiled2d<const M_TILE: usize = 4, const N_TILE: usize = 4> {
     weight: WeightTensor,
     bias: Option<WeightTensor>,
 }
 
-impl<const M_TILE: usize, const N_TILE: usize> Linear for LinearInnerTiled2d<M_TILE, N_TILE> {
+impl<const M_TILE: usize, const N_TILE: usize> Linear
+    for LinearInnerProductTiled2d<M_TILE, N_TILE>
+{
     fn bind(
         weight: WeightTensor,
         bias: Option<WeightTensor>,
-    ) -> LinearInnerTiled2d<M_TILE, N_TILE> {
+    ) -> LinearInnerProductTiled2d<M_TILE, N_TILE> {
         const {
             let is_non_empty_tile = M_TILE > 0 && N_TILE > 0;
             assert!(is_non_empty_tile);
@@ -23,7 +25,7 @@ impl<const M_TILE: usize, const N_TILE: usize> Linear for LinearInnerTiled2d<M_T
         let n = weight.rows();
         let given_bias = bias.as_ref();
         assert_bias_is_one_row_of(given_bias, n);
-        LinearInnerTiled2d { weight, bias }
+        LinearInnerProductTiled2d { weight, bias }
     }
 
     fn scratch_len(&self, _max_rows: usize) -> usize {
@@ -67,7 +69,7 @@ impl<const M_TILE: usize, const N_TILE: usize> Linear for LinearInnerTiled2d<M_T
                 let tail = out_row[n_tiled..].iter_mut();
                 for (offset, slot) in tail.enumerate() {
                     let weight_row = weight.row(n_tiled + offset);
-                    *slot = InnerAutoVec::<Fma>::eval(input_row, weight_row);
+                    *slot = InnerProductAutoVec::<Fma>::eval(input_row, weight_row);
                 }
             }
         }

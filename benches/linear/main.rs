@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use geppetto::bench::SampleBudget;
 use geppetto::tensor::linear::{
-    Linear, LinearInnerAutoVecFma, LinearInnerAutoVecUnfused, LinearInnerTiled1dFma,
-    LinearInnerTiled1dUnfused, LinearInnerTiled2d, LinearNaive, LinearOuterTiled2d,
+    Linear, LinearInnerProductAutoVecFma, LinearInnerProductAutoVecUnfused,
+    LinearInnerProductNaive, LinearInnerProductTiled1dFma, LinearInnerProductTiled1dUnfused,
+    LinearInnerProductTiled2d, LinearOuterProductTiled2d,
 };
 
 use crate::common::{Collector, progress_bar, short_type_name};
@@ -31,32 +32,32 @@ const BUDGET: SampleBudget = SampleBudget::new(Duration::from_millis(250), 5, 20
 
 fn main() {
     let mut collector = Collector::default();
-    run_bench::<LinearNaive>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerAutoVecUnfused<8>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerAutoVecUnfused<16>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerAutoVecUnfused<32>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerAutoVecUnfused<64>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerAutoVecFma<8>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerAutoVecFma<16>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerAutoVecFma<32>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerAutoVecFma<64>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductNaive>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductAutoVecUnfused<8>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductAutoVecUnfused<16>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductAutoVecUnfused<32>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductAutoVecUnfused<64>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductAutoVecFma<8>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductAutoVecFma<16>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductAutoVecFma<32>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductAutoVecFma<64>>(&mut collector, &SHAPES);
 
-    run_bench::<LinearInnerTiled1dUnfused<2, 16>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerTiled1dUnfused<4, 4>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerTiled1dUnfused<4, 8>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerTiled1dFma<2, 16>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerTiled1dFma<4, 4>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerTiled1dFma<4, 8>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerTiled1dFma<4, 16>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerTiled1dFma<8, 4>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerTiled1dFma<8, 8>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductTiled1dUnfused<2, 16>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductTiled1dUnfused<4, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductTiled1dUnfused<4, 8>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductTiled1dFma<2, 16>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductTiled1dFma<4, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductTiled1dFma<4, 8>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductTiled1dFma<4, 16>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductTiled1dFma<8, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductTiled1dFma<8, 8>>(&mut collector, &SHAPES);
 
-    run_bench::<LinearInnerTiled2d<2, 4>>(&mut collector, &SHAPES);
-    run_bench::<LinearInnerTiled2d<4, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductTiled2d<2, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerProductTiled2d<4, 4>>(&mut collector, &SHAPES);
 
-    run_bench::<LinearOuterTiled2d<4, 2>>(&mut collector, &SHAPES);
-    run_bench::<LinearOuterTiled2d<4, 4>>(&mut collector, &SHAPES);
-    run_bench::<LinearOuterTiled2d<6, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearOuterProductTiled2d<4, 2>>(&mut collector, &SHAPES);
+    run_bench::<LinearOuterProductTiled2d<4, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearOuterProductTiled2d<6, 4>>(&mut collector, &SHAPES);
     collector.print_table();
 }
 

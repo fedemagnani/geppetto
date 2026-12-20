@@ -5,9 +5,9 @@ mod mul_add;
 mod naive;
 
 pub(crate) use autovec::{DEFAULT_LANES, tree_sum_lanes};
-pub use autovec::{InnerAutoVec, InnerAutoVecFma, InnerAutoVecUnfused};
+pub use autovec::{InnerProductAutoVec, InnerProductAutoVecFma, InnerProductAutoVecUnfused};
 pub use mul_add::{Fma, MulAdd, Unfused};
-pub use naive::InnerNaive;
+pub use naive::InnerProductNaive;
 
 /// Evaluates the inner product of two equal-length contiguous rows.
 pub trait InnerProduct {

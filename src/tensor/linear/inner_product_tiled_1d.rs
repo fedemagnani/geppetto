@@ -3,31 +3,32 @@
 use std::marker::PhantomData;
 
 use super::{Linear, add_bias, assert_bias_is_one_row_of, assert_linear_shapes};
-use crate::tensor::inner_product::{Fma, InnerAutoVec, InnerProduct, MulAdd, Unfused};
+use crate::tensor::inner_product::{Fma, InnerProduct, InnerProductAutoVec, MulAdd, Unfused};
 use crate::tensor::{TensorView, TensorViewMut, WeightTensor};
 
 /// Evaluates a linear layer via 1D-tiled inner products (`1 x N_TILE`): owns the raw weight-and-bias tensors, hides row-group register tiling, exposes a zero-scratch linear.
-pub struct LinearInnerTiled1d<A = Fma, const N_TILE: usize = 2, const TOT_LANES: usize = 16> {
+pub struct LinearInnerProductTiled1d<A = Fma, const N_TILE: usize = 2, const TOT_LANES: usize = 16>
+{
     weight: WeightTensor,
     bias: Option<WeightTensor>,
     _arithmetic: PhantomData<A>,
 }
 
-/// Aliases [`LinearInnerTiled1d`] with unfused lane arithmetic.
-pub type LinearInnerTiled1dUnfused<const N_TILE: usize = 2, const TOT_LANES: usize = 16> =
-    LinearInnerTiled1d<Unfused, N_TILE, TOT_LANES>;
+/// Aliases [`LinearInnerProductTiled1d`] with unfused lane arithmetic.
+pub type LinearInnerProductTiled1dUnfused<const N_TILE: usize = 2, const TOT_LANES: usize = 16> =
+    LinearInnerProductTiled1d<Unfused, N_TILE, TOT_LANES>;
 
-/// Aliases [`LinearInnerTiled1d`] with fused FMA lane arithmetic.
-pub type LinearInnerTiled1dFma<const N_TILE: usize = 2, const TOT_LANES: usize = 16> =
-    LinearInnerTiled1d<Fma, N_TILE, TOT_LANES>;
+/// Aliases [`LinearInnerProductTiled1d`] with fused FMA lane arithmetic.
+pub type LinearInnerProductTiled1dFma<const N_TILE: usize = 2, const TOT_LANES: usize = 16> =
+    LinearInnerProductTiled1d<Fma, N_TILE, TOT_LANES>;
 
 impl<A: MulAdd, const N_TILE: usize, const TOT_LANES: usize> Linear
-    for LinearInnerTiled1d<A, N_TILE, TOT_LANES>
+    for LinearInnerProductTiled1d<A, N_TILE, TOT_LANES>
 {
     fn bind(
         weight: WeightTensor,
         bias: Option<WeightTensor>,
-    ) -> LinearInnerTiled1d<A, N_TILE, TOT_LANES> {
+    ) -> LinearInnerProductTiled1d<A, N_TILE, TOT_LANES> {
         const {
             let is_non_empty_tile = N_TILE > 0 && TOT_LANES > 0;
             assert!(is_non_empty_tile);
@@ -35,7 +36,7 @@ impl<A: MulAdd, const N_TILE: usize, const TOT_LANES: usize> Linear
         let n = weight.rows();
         let given_bias = bias.as_ref();
         assert_bias_is_one_row_of(given_bias, n);
-        LinearInnerTiled1d {
+        LinearInnerProductTiled1d {
             weight,
             bias,
             _arithmetic: PhantomData,
@@ -66,7 +67,7 @@ impl<A: MulAdd, const N_TILE: usize, const TOT_LANES: usize> Linear
             let tail = out_row[n_tiled..].iter_mut();
             for (j, slot) in tail.enumerate() {
                 let weight_row = weight.row(n_tiled + j);
-                *slot = InnerAutoVec::<A, TOT_LANES>::eval(input_row, weight_row);
+                *slot = InnerProductAutoVec::<A, TOT_LANES>::eval(input_row, weight_row);
             }
         }
         let given_bias = self.bias.as_ref();
