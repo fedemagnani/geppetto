@@ -8,13 +8,8 @@ mod outer_product_tiled_2d;
 #[cfg(test)]
 mod tests;
 
-pub use inner_product::{
-    LinearInnerProduct, LinearInnerProductAutoVecFma, LinearInnerProductAutoVecUnfused,
-    LinearInnerProductNaive,
-};
-pub use inner_product_tiled_1d::{
-    LinearInnerProductTiled1d, LinearInnerProductTiled1dFma, LinearInnerProductTiled1dUnfused,
-};
+pub use inner_product::{LinearInnerProduct, LinearInnerProductAutoVec, LinearInnerProductNaive};
+pub use inner_product_tiled_1d::LinearInnerProductTiled1d;
 pub use inner_product_tiled_2d::LinearInnerProductTiled2d;
 pub use outer_product_tiled_2d::LinearOuterProductTiled2d;
 

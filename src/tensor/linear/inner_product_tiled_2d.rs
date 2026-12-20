@@ -2,7 +2,9 @@
 
 use super::{Linear, add_bias, assert_bias_is_one_row_of, assert_linear_shapes};
 use crate::tensor::FLOATS_IN_VECTOR;
-use crate::tensor::inner_product::{Fma, InnerProduct, InnerProductAutoVec, tree_sum_lanes};
+use crate::tensor::inner_product::{
+    DEFAULT_LANES, InnerProduct, InnerProductAutoVec, tree_sum_lanes,
+};
 use crate::tensor::{TensorView, TensorViewMut, WeightTensor};
 
 /// Evaluates a linear layer via 2D-tiled inner products (`M_TILE x N_TILE`): owns the raw weight-and-bias tensors, hides 2D register tiling, exposes a zero-scratch linear.
@@ -69,7 +71,7 @@ impl<const M_TILE: usize, const N_TILE: usize> Linear
                 let tail = out_row[n_tiled..].iter_mut();
                 for (offset, slot) in tail.enumerate() {
                     let weight_row = weight.row(n_tiled + offset);
-                    *slot = InnerProductAutoVec::<Fma>::eval(input_row, weight_row);
+                    *slot = InnerProductAutoVec::<DEFAULT_LANES>::eval(input_row, weight_row);
                 }
             }
         }

@@ -4,8 +4,7 @@ use std::marker::PhantomData;
 
 use super::{Linear, add_bias, assert_bias_is_one_row_of, assert_linear_shapes};
 use crate::tensor::inner_product::{
-    DEFAULT_LANES, InnerProduct, InnerProductAutoVecFma, InnerProductAutoVecUnfused,
-    InnerProductNaive,
+    DEFAULT_LANES, InnerProduct, InnerProductAutoVec, InnerProductNaive,
 };
 use crate::tensor::{TensorView, TensorViewMut, WeightTensor};
 
@@ -19,13 +18,9 @@ pub struct LinearInnerProduct<I = InnerProductNaive> {
 /// Aliases the naive reference linear every other linear kernel is checked against.
 pub type LinearInnerProductNaive = LinearInnerProduct<InnerProductNaive>;
 
-/// Aliases [`LinearInnerProduct`] with unfused autovectorized inner products.
-pub type LinearInnerProductAutoVecUnfused<const TOT_LANES: usize = DEFAULT_LANES> =
-    LinearInnerProduct<InnerProductAutoVecUnfused<TOT_LANES>>;
-
-/// Aliases [`LinearInnerProduct`] with fused FMA autovectorized inner products.
-pub type LinearInnerProductAutoVecFma<const TOT_LANES: usize = DEFAULT_LANES> =
-    LinearInnerProduct<InnerProductAutoVecFma<TOT_LANES>>;
+/// Aliases [`LinearInnerProduct`] with autovectorized FMA inner products.
+pub type LinearInnerProductAutoVec<const TOT_LANES: usize = DEFAULT_LANES> =
+    LinearInnerProduct<InnerProductAutoVec<TOT_LANES>>;
 
 impl<I: InnerProduct> Linear for LinearInnerProduct<I> {
     fn bind(weight: WeightTensor, bias: Option<WeightTensor>) -> LinearInnerProduct<I> {

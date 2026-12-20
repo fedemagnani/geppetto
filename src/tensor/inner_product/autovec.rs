@@ -1,8 +1,6 @@
-//! Provides the autovectorized chunked inner products, generic over [`MulAdd`] lane arithmetic.
+//! Provides the autovectorized chunked FMA inner product.
 
-use std::marker::PhantomData;
-
-use super::{Fma, InnerProduct, MulAdd, Unfused};
+use super::InnerProduct;
 use crate::tensor::FLOATS_IN_VECTOR;
 
 /// Keeps 4 independent accumulator vectors in flight to hide FMA latency.
@@ -11,21 +9,11 @@ const ACC_VECTORS: usize = 4;
 /// Fills every accumulator vector: `FLOATS_IN_VECTOR * ACC_VECTORS` default lanes.
 pub(crate) const DEFAULT_LANES: usize = FLOATS_IN_VECTOR * ACC_VECTORS;
 
-/// Evaluates the inner product over `TOT_LANES` independent partial sums via `A`, so LLVM can autovectorize it.
+/// Evaluates the inner product over `TOT_LANES` independent FMA partial sums, so LLVM can autovectorize it.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct InnerProductAutoVec<A, const TOT_LANES: usize = DEFAULT_LANES> {
-    _strategy: PhantomData<A>,
-}
+pub struct InnerProductAutoVec<const TOT_LANES: usize = DEFAULT_LANES>;
 
-/// Aliases [`InnerProductAutoVec`] with unfused lanes.
-pub type InnerProductAutoVecUnfused<const TOT_LANES: usize = DEFAULT_LANES> =
-    InnerProductAutoVec<Unfused, TOT_LANES>;
-
-/// Aliases [`InnerProductAutoVec`] with fused lanes.
-pub type InnerProductAutoVecFma<const TOT_LANES: usize = DEFAULT_LANES> =
-    InnerProductAutoVec<Fma, TOT_LANES>;
-
-impl<A: MulAdd, const TOT_LANES: usize> InnerProduct for InnerProductAutoVec<A, TOT_LANES> {
+impl<const TOT_LANES: usize> InnerProduct for InnerProductAutoVec<TOT_LANES> {
     #[inline(always)]
     fn eval(a: &[f32], b: &[f32]) -> f32 {
         let (a_chunks, a_tail) = a.as_chunks::<TOT_LANES>();
@@ -35,13 +23,13 @@ impl<A: MulAdd, const TOT_LANES: usize> InnerProduct for InnerProductAutoVec<A, 
 
         for (a_chunk, b_chunk) in a_chunks.iter().zip(b_chunks) {
             for lane in 0..TOT_LANES {
-                acc[lane] = A::mul_add(a_chunk[lane], b_chunk[lane], acc[lane]);
+                acc[lane] = a_chunk[lane].mul_add(b_chunk[lane], acc[lane]);
             }
         }
 
         let mut tail_sum = 0.0f32;
         for (x, y) in a_tail.iter().zip(b_tail) {
-            tail_sum = A::mul_add(*x, *y, tail_sum);
+            tail_sum = x.mul_add(*y, tail_sum);
         }
         let lane_sum = tree_sum_lanes(&acc);
         lane_sum + tail_sum

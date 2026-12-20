@@ -1,6 +1,5 @@
 use super::{
-    Linear, LinearInnerProductAutoVecFma, LinearInnerProductAutoVecUnfused,
-    LinearInnerProductNaive, LinearInnerProductTiled1dFma, LinearInnerProductTiled1dUnfused,
+    Linear, LinearInnerProductAutoVec, LinearInnerProductNaive, LinearInnerProductTiled1d,
     LinearInnerProductTiled2d, LinearOuterProductTiled2d,
 };
 use crate::tensor::test::{Rng, assert_close, reference_matmul_nt, weight_tensor};
@@ -9,14 +8,12 @@ use crate::tensor::{Shape, TensorView, TensorViewMut};
 #[test]
 fn every_linear_agrees_with_the_naive_reference() {
     assert_linear_agrees_with_naive::<LinearInnerProductNaive>();
-    assert_linear_agrees_with_naive::<LinearInnerProductAutoVecUnfused>();
-    assert_linear_agrees_with_naive::<LinearInnerProductAutoVecFma>();
-    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dUnfused<4, 4>>();
-    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dFma<4, 4>>();
-    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dFma<2, 16>>();
-    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dFma<4, 8>>();
-    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dFma<8, 8>>();
-    assert_linear_agrees_with_naive::<LinearInnerProductTiled1dFma<1, 1>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductAutoVec>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled1d<4, 4>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled1d<2, 16>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled1d<4, 8>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled1d<8, 8>>();
+    assert_linear_agrees_with_naive::<LinearInnerProductTiled1d<1, 1>>();
     assert_linear_agrees_with_naive::<LinearInnerProductTiled2d<1, 1>>();
     assert_linear_agrees_with_naive::<LinearInnerProductTiled2d<2, 4>>();
     assert_linear_agrees_with_naive::<LinearInnerProductTiled2d<4, 4>>();
