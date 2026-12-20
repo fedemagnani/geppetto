@@ -34,18 +34,18 @@ impl Rng {
     }
 }
 
-/// Computes `a [m, k] @ b^T [n, k]` naively with flat indexing, as an independent reference.
-pub fn reference_matmul_nt(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
-    assert_eq!(a.len(), m * k);
-    assert_eq!(b.len(), n * k);
-    let mut out = vec![0.0f32; m * n];
-    for i in 0..m {
-        for j in 0..n {
+/// Computes `a [n, m] @ b^T [k, m]` naively with flat indexing, as an independent reference.
+pub fn reference_matmul_nt(a: &[f32], b: &[f32], n: usize, m: usize, k: usize) -> Vec<f32> {
+    assert_eq!(a.len(), n * m);
+    assert_eq!(b.len(), k * m);
+    let mut out = vec![0.0f32; n * k];
+    for i in 0..n {
+        for j in 0..k {
             let mut acc = 0.0f32;
-            for l in 0..k {
-                acc += a[i * k + l] * b[j * k + l];
+            for l in 0..m {
+                acc += a[i * m + l] * b[j * m + l];
             }
-            out[i * n + j] = acc;
+            out[i * k + j] = acc;
         }
     }
     out
@@ -62,11 +62,11 @@ pub fn assert_close(a: &[f32], b: &[f32], tol: f32, invariant: impl std::fmt::Di
     }
 }
 
-/// Binds raw values as an `[n, k]` weight tensor, the way a GGUF weight reaches `Linear::bind`.
-pub fn weight_tensor(values: &[f32], n: usize, k: usize) -> WeightTensor {
+/// Binds raw values as a `[k, m]` weight tensor, the way a GGUF weight reaches `Linear::bind`.
+pub fn weight_tensor(values: &[f32], k: usize, m: usize) -> WeightTensor {
     let raw: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
     let bytes = Bytes::from(raw);
-    let shape = Shape::new(n, k);
+    let shape = Shape::new(k, m);
     WeightTensor::from_gguf_bytes(DType::F32, shape, bytes)
-        .expect("byte count matches [n, k] by construction")
+        .expect("byte count matches [k, m] by construction")
 }

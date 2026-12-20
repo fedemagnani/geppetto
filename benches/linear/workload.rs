@@ -18,18 +18,18 @@ pub struct LinearWorkload<L> {
 }
 
 impl<L: Linear> LinearWorkload<L> {
-    /// Builds `[m, k]` activations and a bias-free linear built from an `[n, k]` weight, so the timed call is the product alone.
-    pub fn new(m: usize, k: usize, n: usize) -> LinearWorkload<L> {
+    /// Builds `[n, m]` activations and a bias-free linear built from a `[k, m]` weight, so the timed call is the product alone.
+    pub fn new(n: usize, m: usize, k: usize) -> LinearWorkload<L> {
         let mut rng = Rng::new(0xBE7C4);
-        let input = rng.uniform_vec(m * k, 1.0);
-        let weight = rng.uniform_vec(n * k, 1.0);
-        let raw_weight = weight_tensor(&weight, n, k);
+        let input = rng.uniform_vec(n * m, 1.0);
+        let weight = rng.uniform_vec(k * m, 1.0);
+        let raw_weight = weight_tensor(&weight, k, m);
         let linear = L::bind(raw_weight, None);
-        let scratch_len = linear.scratch_len(m);
+        let scratch_len = linear.scratch_len(n);
         let scratch = vec![0.0f32; scratch_len];
-        let output = vec![0.0f32; m * n];
-        let input_shape = Shape::new(m, k);
-        let output_shape = Shape::new(m, n);
+        let output = vec![0.0f32; n * k];
+        let input_shape = Shape::new(n, m);
+        let output_shape = Shape::new(n, k);
         LinearWorkload {
             input_shape,
             output_shape,

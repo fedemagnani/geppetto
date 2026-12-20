@@ -1,6 +1,7 @@
-//! Benchmarks every [`Attention`] over the decode and prefill shapes GPT-2 large calls, in isolation on synthetic data.
+//! Benchmarks every attention variant over the decode and prefill shapes GPT-2 large calls, in isolation on synthetic data.
 
 #[path = "../common/mod.rs"]
+#[allow(dead_code)]
 mod common;
 mod workload;
 
@@ -8,14 +9,13 @@ use std::time::Duration;
 
 use geppetto::bench::SampleBudget;
 use geppetto::tensor::causal_attention::{
-    Attention, AttentionFused, AttentionMatMulNt, AttentionNaive,
+    Attention, AttentionNaive, attention_scores_inner_autovec_values_outer,
+    attention_scores_inner_tiled_2d_values_outer, attention_scores_outer_packed_k_values_outer,
 };
-use geppetto::tensor::matmul_nt::{
-    MatMulNtAutoVecFma, MatMulNtAutoVecUnfused, MatMulNtNeonTiled, MatMulNtTiledFma,
-};
+use geppetto::tensor::test::assert_close;
 
-use crate::common::{Collector, progress_bar, short_type_name};
-use crate::workload::AttentionWorkload;
+use crate::common::{Collector, progress_bar};
+use crate::workload::{AttentionInputs, KEY_PANEL_VECS};
 
 /// Lists `(n_new, n_kv, n_head, head_dim)` workloads for GPT-2 large (`20 x 64 = 1280`): decode across growing cache depths, prefill, and chunked prefill.
 const SHAPES: [(usize, usize, usize, usize); 6] = [
@@ -30,36 +30,138 @@ const SHAPES: [(usize, usize, usize, usize); 6] = [
 /// Bounds sampling to a stable median while keeping the full sweep in tens of seconds.
 const BUDGET: SampleBudget = SampleBudget::new(Duration::from_millis(200), 5, 200);
 
+/// Bounds how far each variant may drift from the naive reference.
+const TOLERANCE: f32 = 1e-4;
+
+/// Runs one attention variant on the inputs into `out`, with `scratch` sized for any variant.
+type Variant = fn(&AttentionInputs, &mut [f32], &mut [f32]);
+
+/// Lists every benchmarked variant by name, the naive reference first.
+const VARIANTS: [(&str, Variant); 8] = [
+    ("naive", naive),
+    (
+        "scores inner tiled 2d, 1 query/tile",
+        scores_inner_tiled_2d::<1>,
+    ),
+    (
+        "scores inner tiled 2d, 2 queries/tile",
+        scores_inner_tiled_2d::<2>,
+    ),
+    (
+        "scores inner tiled 2d, 4 queries/tile",
+        scores_inner_tiled_2d::<4>,
+    ),
+    (
+        "scores inner tiled 2d, 8 queries/tile",
+        scores_inner_tiled_2d::<8>,
+    ),
+    ("scores inner autovec, 4 queries/tile", scores_inner_autovec),
+    ("scores outer, K packed beforehand", scores_outer_packed_k),
+    (
+        "scores outer, K repacked every call",
+        scores_outer_repacked_k,
+    ),
+];
+
 fn main() {
     let mut collector = Collector::default();
-    run_bench::<AttentionNaive>(&mut collector, &SHAPES);
-    run_bench::<AttentionMatMulNt<MatMulNtAutoVecUnfused<16>>>(&mut collector, &SHAPES);
-    run_bench::<AttentionMatMulNt<MatMulNtAutoVecFma<16>>>(&mut collector, &SHAPES);
-    run_bench::<AttentionMatMulNt<MatMulNtTiledFma<4, 16>>>(&mut collector, &SHAPES);
-    run_bench::<AttentionMatMulNt<MatMulNtNeonTiled<4, 4>>>(&mut collector, &SHAPES);
-
-    run_bench::<AttentionFused<1>>(&mut collector, &SHAPES);
-    run_bench::<AttentionFused<2>>(&mut collector, &SHAPES);
-    run_bench::<AttentionFused<4>>(&mut collector, &SHAPES);
-    run_bench::<AttentionFused<8>>(&mut collector, &SHAPES);
+    for &(name, variant) in &VARIANTS {
+        let bar = progress_bar(name, SHAPES.len());
+        for &(n_new, n_kv, n_head, head_dim) in &SHAPES {
+            let label = format!("q={n_new} kv={n_kv} {n_head}x{head_dim}");
+            bar.set_message(label.clone());
+            let inputs = AttentionInputs::new(n_new, n_kv, n_head, head_dim);
+            let mut out = inputs.zeroed_out();
+            let mut scratch = inputs.zeroed_scratch();
+            variant(&inputs, &mut out, &mut scratch);
+            let expected = reference_out(&inputs);
+            assert_close(
+                &out,
+                &expected,
+                TOLERANCE,
+                format_args!("'{name}' must match the naive attention at {label}"),
+            );
+            let samples = BUDGET.sample(|| variant(&inputs, &mut out, &mut scratch));
+            let flops = causal_attention_flops(n_new, n_kv, n_head, head_dim);
+            collector.record(name, label, flops, &samples);
+            bar.inc(1);
+        }
+        bar.finish_and_clear();
+    }
     collector.print_table();
 }
 
-/// Benchmarks `A` over every `(n_new, n_kv, n_head, head_dim)` cell, counting causal matmul FLOPs.
-fn run_bench<A: Attention>(collector: &mut Collector, shapes: &[(usize, usize, usize, usize)]) {
-    let type_name = std::any::type_name::<A>();
-    let name = short_type_name(type_name);
-    let bar = progress_bar(&name, shapes.len());
-    for &(n_new, n_kv, n_head, head_dim) in shapes {
-        let label = format!("q={n_new} kv={n_kv} {n_head}x{head_dim}");
-        bar.set_message(label.clone());
-        let workload = AttentionWorkload::<A>::new(n_new, n_kv, n_head, head_dim);
-        let samples = workload.compute_samples(BUDGET);
-        let flops = causal_attention_flops(n_new, n_kv, n_head, head_dim);
-        collector.record(&name, label, flops, &samples);
-        bar.inc(1);
-    }
-    bar.finish_and_clear();
+fn naive(inputs: &AttentionInputs, out: &mut [f32], scratch: &mut [f32]) {
+    let attention = AttentionNaive::new(inputs.n_head);
+    let out_view = inputs.out_view(out);
+    attention.eval(
+        inputs.queries(),
+        inputs.keys(),
+        inputs.values(),
+        out_view,
+        scratch,
+    );
+}
+
+fn scores_inner_tiled_2d<const ROWS: usize>(
+    inputs: &AttentionInputs,
+    out: &mut [f32],
+    scratch: &mut [f32],
+) {
+    let out_view = inputs.out_view(out);
+    attention_scores_inner_tiled_2d_values_outer::<ROWS>(
+        inputs.queries(),
+        inputs.keys(),
+        inputs.values(),
+        out_view,
+        scratch,
+        inputs.n_head,
+    );
+}
+
+fn scores_inner_autovec(inputs: &AttentionInputs, out: &mut [f32], scratch: &mut [f32]) {
+    let out_view = inputs.out_view(out);
+    attention_scores_inner_autovec_values_outer::<4>(
+        inputs.queries(),
+        inputs.keys(),
+        inputs.values(),
+        out_view,
+        scratch,
+        inputs.n_head,
+    );
+}
+
+fn scores_outer_packed_k(inputs: &AttentionInputs, out: &mut [f32], scratch: &mut [f32]) {
+    let out_view = inputs.out_view(out);
+    attention_scores_outer_packed_k_values_outer::<4, KEY_PANEL_VECS>(
+        inputs.queries(),
+        &inputs.packed_keys,
+        inputs.values(),
+        out_view,
+        scratch,
+        inputs.n_head,
+    );
+}
+
+fn scores_outer_repacked_k(inputs: &AttentionInputs, out: &mut [f32], scratch: &mut [f32]) {
+    let repacked_keys = inputs.repack_keys_per_head();
+    let out_view = inputs.out_view(out);
+    attention_scores_outer_packed_k_values_outer::<4, KEY_PANEL_VECS>(
+        inputs.queries(),
+        &repacked_keys,
+        inputs.values(),
+        out_view,
+        scratch,
+        inputs.n_head,
+    );
+}
+
+/// Computes the naive attention output every variant is checked against.
+fn reference_out(inputs: &AttentionInputs) -> Vec<f32> {
+    let mut expected = inputs.zeroed_out();
+    let mut scratch = inputs.zeroed_scratch();
+    naive(inputs, &mut expected, &mut scratch);
+    expected
 }
 
 /// Counts useful causal `Q @ K^T` + `probs @ V` matmul FLOPs: `4 * n_embd * sum_{i=0..n_new} (n_past + i + 1)`.

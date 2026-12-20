@@ -1,13 +1,9 @@
-use super::{Attention, AttentionFused, AttentionMatMulNt, AttentionNaive};
-use crate::tensor::matmul_nt::{MatMulNtAutoVecFma, MatMulNtNeonTiled, MatMulNtTiledFma};
+use super::{Attention, AttentionFused, AttentionNaive};
 use crate::tensor::test::{Rng, assert_close};
 use crate::tensor::{Shape, TensorView, TensorViewMut};
 
 #[test]
 fn every_attention_agrees_with_the_naive_reference() {
-    assert_attention_agrees_with_naive::<AttentionMatMulNt<MatMulNtAutoVecFma>>();
-    assert_attention_agrees_with_naive::<AttentionMatMulNt<MatMulNtTiledFma<4, 16>>>();
-    assert_attention_agrees_with_naive::<AttentionMatMulNt<MatMulNtNeonTiled<4, 4>>>();
     assert_attention_agrees_with_naive::<AttentionFused<1>>();
     assert_attention_agrees_with_naive::<AttentionFused<2>>();
     assert_attention_agrees_with_naive::<AttentionFused<4>>();

@@ -47,6 +47,22 @@ impl<'a> TensorView<'a> {
         TensorView::strided(block, shape, self.row_stride)
     }
 
+    /// Mounts the `rows`-tall row block starting at row `start`, sharing this view's stride.
+    #[inline]
+    pub fn row_block(&self, start: usize, rows: usize) -> TensorView<'a> {
+        let block_end_row = start + rows;
+        assert!(
+            block_end_row <= self.rows(),
+            "view: row block {start}..{block_end_row} outside {}",
+            self.shape
+        );
+        let shape = Shape::new(rows, self.cols());
+        let offset = start * self.row_stride;
+        let block_len = shape.strided_len(self.row_stride);
+        let block = &self.data[offset..offset + block_len];
+        TensorView::strided(block, shape, self.row_stride)
+    }
+
     /// Returns row `r` as a contiguous slice of `cols` elements.
     #[inline]
     pub fn row(&self, r: usize) -> &'a [f32] {

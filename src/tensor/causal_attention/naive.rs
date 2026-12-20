@@ -1,31 +1,22 @@
-//! Provides the unfused attention: per head, a [`MatMulNt`] score product, a causal softmax and a causal `probs @ v`.
-
-use std::marker::PhantomData;
+//! Provides the naive unfused causal attention baseline: per head, pointwise score inner products, causal softmax, and causal `probs @ v`.
 
 use super::Attention;
 use super::matmul_nn_causal::matmul_nn_causal;
 use super::softmax::softmax_causal;
 use crate::arena::poison;
-use crate::tensor::matmul_nt::MatMulNtNaive;
-use crate::tensor::{MatMulNt, Shape, TensorView, TensorViewMut};
+use crate::tensor::inner_product::{InnerProduct, InnerProductNaive};
+use crate::tensor::{Shape, TensorView, TensorViewMut};
 
-/// Aliases the unfused naive attention baseline every attention kernel is checked against.
-pub type AttentionNaive = AttentionMatMulNt<MatMulNtNaive>;
-
-/// Owns the head count, hides the per-head `[n_new, n_kv]` score buffer carved from scratch, exposes unfused attention over score kernel `M`.
-pub struct AttentionMatMulNt<M> {
+/// Evaluates naive unfused causal attention: owns the head count, hides the per-head score buffer carved from scratch, exposes the reference [`Attention`].
+pub struct AttentionNaive {
     n_head: usize,
-    _score_kernel: PhantomData<M>,
 }
 
-impl<M: MatMulNt> Attention for AttentionMatMulNt<M> {
-    fn new(n_head: usize) -> AttentionMatMulNt<M> {
+impl Attention for AttentionNaive {
+    fn new(n_head: usize) -> AttentionNaive {
         let has_heads = n_head > 0;
         assert!(has_heads, "attention: head count must be non-zero");
-        AttentionMatMulNt {
-            n_head,
-            _score_kernel: PhantomData,
-        }
+        AttentionNaive { n_head }
     }
 
     /// Returns one head's score buffer, the heads running one at a time: `max_rows * max_positions`.
@@ -58,10 +49,15 @@ impl<M: MatMulNt> Attention for AttentionMatMulNt<M> {
             let k_h = keys.column_block(head_start, head_dim);
 
             poison(scores);
-            let raw_scores = TensorViewMut::contiguous(scores, scores_shape);
-            M::matmul_nt(q_h, k_h, raw_scores);
-            for score in scores.iter_mut() {
-                *score *= scale;
+            for i in 0..n_new {
+                let q_row = q_h.row(i);
+                let row_start = i * n_kv;
+                let score_row = &mut scores[row_start..row_start + n_kv];
+                for (j, slot) in score_row.iter_mut().enumerate() {
+                    let k_row = k_h.row(j);
+                    let raw_score = InnerProductNaive::eval(q_row, k_row);
+                    *slot = raw_score * scale;
+                }
             }
             let scaled_scores = TensorViewMut::contiguous(scores, scores_shape);
             softmax_causal(scaled_scores, n_past);
@@ -76,9 +72,8 @@ impl<M: MatMulNt> Attention for AttentionMatMulNt<M> {
 
 #[cfg(test)]
 mod tests {
-    use super::AttentionMatMulNt;
+    use super::AttentionNaive;
     use crate::tensor::causal_attention::Attention;
-    use crate::tensor::matmul_nt::MatMulNtNaive;
     use crate::tensor::{Shape, TensorView, TensorViewMut};
 
     #[test]
@@ -135,7 +130,7 @@ mod tests {
         for (row, q_row) in qkv.chunks_exact_mut(3 * n_embd).zip(q.chunks_exact(n_embd)) {
             row[..n_embd].copy_from_slice(q_row);
         }
-        let attention = AttentionMatMulNt::<MatMulNtNaive>::new(n_head);
+        let attention = AttentionNaive::new(n_head);
         let scratch_len = attention.scratch_len(n_new, n_kv);
         let mut scratch = vec![f32::NAN; scratch_len];
         let mut attn_out = vec![0.0; n_new * n_embd];

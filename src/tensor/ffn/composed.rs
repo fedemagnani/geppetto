@@ -6,7 +6,7 @@ use crate::arena::{Arena, poison};
 use crate::tensor::linear::Linear;
 use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};
 
-/// Owns the up and down linears, hides the `[m, n_ff]` hidden buffer carved from scratch, exposes the unfused feed-forward block.
+/// Owns the up and down linears, hides the `[n, n_ff]` hidden buffer carved from scratch, exposes the unfused feed-forward block.
 pub struct FfnComposed<L> {
     up: L,
     down: L,
@@ -46,10 +46,10 @@ impl<L: Linear> Ffn for FfnComposed<L> {
 
     #[hotpath::measure]
     fn eval(&self, input: TensorView, out: TensorViewMut, scratch: &mut [f32]) {
-        let m = input.rows();
-        let hidden_shape = Shape::new(m, self.hidden_width);
+        let n = input.rows();
+        let hidden_shape = Shape::new(n, self.hidden_width);
         let hidden_len = hidden_shape.len();
-        let hidden_region_len = self.hidden_region_len(m);
+        let hidden_region_len = self.hidden_region_len(n);
         let (hidden_region, linear_scratch) = scratch.split_at_mut(hidden_region_len);
 
         let hidden_floats = &mut hidden_region[..hidden_len];

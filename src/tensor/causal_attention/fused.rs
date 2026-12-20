@@ -1,10 +1,14 @@
-//! Provides fused causal attention over an L1 score tile: tiled scores, row-wise softmax, strip-accumulated values.
+//! Provides fused causal attention variants over an L1 score tile: per-variant scores, row-wise softmax, strip-accumulated values.
 
 use super::Attention;
 use crate::arena::poison;
 use crate::tensor::FLOATS_IN_VECTOR;
-use crate::tensor::dot::tree_sum_lanes;
 use crate::tensor::exp::exp_f32;
+use crate::tensor::inner_product::{InnerProductAutoVec, tree_sum_lanes};
+use crate::tensor::linear::{
+    PackedStripPanels, matmul_inner_product, matmul_inner_product_tiled_2d,
+    matmul_outer_product_tiled_2d,
+};
 use crate::tensor::{Shape, TensorView, TensorViewMut};
 
 /// Counts key rows grouped per inner register tile.
@@ -41,86 +45,61 @@ impl<const QUERY_TILE_ROWS: usize> Attention for AttentionFused<QUERY_TILE_ROWS>
         queries: TensorView,
         keys: TensorView,
         values: TensorView,
-        mut out: TensorViewMut,
+        out: TensorViewMut,
         scratch: &mut [f32],
     ) {
-        let n_new = queries.rows();
-        let n_embd = queries.cols();
-        let n_kv = keys.rows();
-        assert_attention_shapes(queries, keys, values, &out, self.n_head);
+        attention_scores_inner_tiled_2d_values_outer::<QUERY_TILE_ROWS>(
+            queries,
+            keys,
+            values,
+            out,
+            scratch,
+            self.n_head,
+        );
+    }
+}
 
-        let n_past = n_kv - n_new;
-        let head_dim = n_embd / self.n_head;
-        // scale = 1 / sqrt(head_dim)
-        let head_dim_sqrt = (head_dim as f32).sqrt();
-        let scale = 1.0 / head_dim_sqrt;
+/// Attends causally with `Q @ K^T` from `ROWS x 4` tiled inner products and `P @ V` from 16-column outer-product strips.
+pub fn attention_scores_inner_tiled_2d_values_outer<const ROWS: usize>(
+    queries: TensorView,
+    keys: TensorView,
+    values: TensorView,
+    mut out: TensorViewMut,
+    scratch: &mut [f32],
+    n_head: usize,
+) {
+    assert_attention_shapes(queries, values, &out, n_head);
+    assert_keys_match_values(keys, values);
+    let (n_new, n_kv) = (queries.rows(), keys.rows());
+    let n_past = n_kv - n_new;
+    let head_dim = queries.cols() / n_head;
+    // scale = 1 / sqrt(head_dim)
+    let head_dim_sqrt = (head_dim as f32).sqrt();
+    let scale = 1.0 / head_dim_sqrt;
+    let full_tiles_end = n_new / ROWS * ROWS;
 
-        let full_tiles = n_new / QUERY_TILE_ROWS;
-        let remainder_start = full_tiles * QUERY_TILE_ROWS;
-
-        for head in 0..self.n_head {
-            let head_start = head * head_dim;
-            let q_h = queries.column_block(head_start, head_dim);
-            let k_h = keys.column_block(head_start, head_dim);
-            let v_h = values.column_block(head_start, head_dim);
-            let mut out_h = out.column_block(head_start, head_dim);
-
-            for tile_index in 0..full_tiles {
-                let q_start = tile_index * QUERY_TILE_ROWS;
-                attend_query_tile::<QUERY_TILE_ROWS>(
-                    q_h, k_h, v_h, &mut out_h, q_start, n_past, scale, scratch,
-                );
-            }
-            for q_row in remainder_start..n_new {
-                attend_query_tile::<1>(q_h, k_h, v_h, &mut out_h, q_row, n_past, scale, scratch);
-            }
+    for head in 0..n_head {
+        let head_start = head * head_dim;
+        let q_h = queries.column_block(head_start, head_dim);
+        let k_h = keys.column_block(head_start, head_dim);
+        let v_h = values.column_block(head_start, head_dim);
+        let mut out_h = out.column_block(head_start, head_dim);
+        for q_start in (0..full_tiles_end).step_by(ROWS) {
+            attend_tile_scores_inner_tiled_2d::<ROWS>(
+                q_h, k_h, v_h, &mut out_h, q_start, n_past, scale, scratch,
+            );
+        }
+        for q_start in full_tiles_end..n_new {
+            attend_tile_scores_inner_tiled_2d::<1>(
+                q_h, k_h, v_h, &mut out_h, q_start, n_past, scale, scratch,
+            );
         }
     }
 }
 
-/// Asserts the causal attention shapes across queries, keys, values and output.
-fn assert_attention_shapes(
-    queries: TensorView,
-    keys: TensorView,
-    values: TensorView,
-    out: &TensorViewMut,
-    n_head: usize,
-) {
-    let n_new = queries.rows();
-    let n_embd = queries.cols();
-    let n_kv = keys.rows();
-    let is_head_aligned = n_embd.is_multiple_of(n_head);
-    assert!(
-        is_head_aligned,
-        "attention: width {n_embd} must divide evenly into {n_head} heads"
-    );
-    let has_cached_prefix = n_kv >= n_new;
-    assert!(
-        has_cached_prefix,
-        "attention: keys rows {n_kv} must cover queries rows {n_new}"
-    );
-    let keys_shape = keys.shape();
-    let values_shape = values.shape();
-    let out_shape = out.shape();
-    let want_kv_shape = Shape::new(n_kv, n_embd);
-    let want_out_shape = Shape::new(n_new, n_embd);
-    assert_eq!(
-        keys_shape, want_kv_shape,
-        "attention: keys must be {want_kv_shape}, got {keys_shape}"
-    );
-    assert_eq!(
-        values_shape, want_kv_shape,
-        "attention: values must be {want_kv_shape}, got {values_shape}"
-    );
-    assert_eq!(
-        out_shape, want_out_shape,
-        "attention: out must be {want_out_shape}, got {out_shape}"
-    );
-}
-
-/// Evaluates one query tile through tiled scores, causal row softmax, and strip-accumulated values.
+/// Attends one query tile, scoring its visible keys with `ROWS x 4` tiled inner products.
 #[allow(clippy::too_many_arguments)]
-fn attend_query_tile<const ROWS: usize>(
+fn attend_tile_scores_inner_tiled_2d<const ROWS: usize>(
     q_h: TensorView,
     k_h: TensorView,
     v_h: TensorView,
@@ -131,26 +110,221 @@ fn attend_query_tile<const ROWS: usize>(
     scratch: &mut [f32],
 ) {
     let n_kv = k_h.rows();
+    let tile_end = n_past + q_start + ROWS;
+    let max_bound = tile_end.min(n_kv);
+    let q_tile = q_h.row_block(q_start, ROWS);
+    let k_visible = k_h.row_block(0, max_bound);
+    let scores_shape = Shape::new(ROWS, max_bound);
+    let scores = &mut scratch[..scores_shape.len()];
+    poison(scores);
+    let scores_out = TensorViewMut::contiguous(scores, scores_shape);
+    matmul_inner_product_tiled_2d::<ROWS, KEY_GROUP>(q_tile, k_visible, scores_out);
+    softmax_scores_then_accumulate_values::<ROWS>(
+        scores, max_bound, v_h, out_h, q_start, n_past, scale,
+    );
+}
+
+/// Attends causally with `Q @ K^T` from one autovectorized inner product per score and `P @ V` from 16-column outer-product strips.
+pub fn attention_scores_inner_autovec_values_outer<const ROWS: usize>(
+    queries: TensorView,
+    keys: TensorView,
+    values: TensorView,
+    mut out: TensorViewMut,
+    scratch: &mut [f32],
+    n_head: usize,
+) {
+    assert_attention_shapes(queries, values, &out, n_head);
+    assert_keys_match_values(keys, values);
+    let (n_new, n_kv) = (queries.rows(), keys.rows());
+    let n_past = n_kv - n_new;
+    let head_dim = queries.cols() / n_head;
+    // scale = 1 / sqrt(head_dim)
+    let head_dim_sqrt = (head_dim as f32).sqrt();
+    let scale = 1.0 / head_dim_sqrt;
+    let full_tiles_end = n_new / ROWS * ROWS;
+
+    for head in 0..n_head {
+        let head_start = head * head_dim;
+        let q_h = queries.column_block(head_start, head_dim);
+        let k_h = keys.column_block(head_start, head_dim);
+        let v_h = values.column_block(head_start, head_dim);
+        let mut out_h = out.column_block(head_start, head_dim);
+        for q_start in (0..full_tiles_end).step_by(ROWS) {
+            attend_tile_scores_inner_autovec::<ROWS>(
+                q_h, k_h, v_h, &mut out_h, q_start, n_past, scale, scratch,
+            );
+        }
+        for q_start in full_tiles_end..n_new {
+            attend_tile_scores_inner_autovec::<1>(
+                q_h, k_h, v_h, &mut out_h, q_start, n_past, scale, scratch,
+            );
+        }
+    }
+}
+
+/// Attends one query tile, scoring its visible keys with one autovectorized inner product each.
+#[allow(clippy::too_many_arguments)]
+fn attend_tile_scores_inner_autovec<const ROWS: usize>(
+    q_h: TensorView,
+    k_h: TensorView,
+    v_h: TensorView,
+    out_h: &mut TensorViewMut,
+    q_start: usize,
+    n_past: usize,
+    scale: f32,
+    scratch: &mut [f32],
+) {
+    let n_kv = k_h.rows();
+    let tile_end = n_past + q_start + ROWS;
+    let max_bound = tile_end.min(n_kv);
+    let q_tile = q_h.row_block(q_start, ROWS);
+    let k_visible = k_h.row_block(0, max_bound);
+    let scores_shape = Shape::new(ROWS, max_bound);
+    let scores = &mut scratch[..scores_shape.len()];
+    poison(scores);
+    let scores_out = TensorViewMut::contiguous(scores, scores_shape);
+    matmul_inner_product::<InnerProductAutoVec>(q_tile, k_visible, scores_out);
+    softmax_scores_then_accumulate_values::<ROWS>(
+        scores, max_bound, v_h, out_h, q_start, n_past, scale,
+    );
+}
+
+/// Attends causally with `Q @ K^T` from `ROWS x 4*N_VECS` outer-product blocks over per-head packed keys and `P @ V` from 16-column outer-product strips.
+pub fn attention_scores_outer_packed_k_values_outer<const ROWS: usize, const N_VECS: usize>(
+    queries: TensorView,
+    packed_keys: &[PackedStripPanels<N_VECS>],
+    values: TensorView,
+    mut out: TensorViewMut,
+    scratch: &mut [f32],
+    n_head: usize,
+) {
+    assert_attention_shapes(queries, values, &out, n_head);
+    let n_packed_heads = packed_keys.len();
+    assert_eq!(
+        n_packed_heads, n_head,
+        "attention: one packed key panel set per head, got {n_packed_heads} for {n_head} heads"
+    );
+    let (n_new, n_kv) = (queries.rows(), values.rows());
+    let n_past = n_kv - n_new;
+    let head_dim = queries.cols() / n_head;
+    // scale = 1 / sqrt(head_dim)
+    let head_dim_sqrt = (head_dim as f32).sqrt();
+    let scale = 1.0 / head_dim_sqrt;
+    let full_tiles_end = n_new / ROWS * ROWS;
+
+    for (head, k_panels) in packed_keys.iter().enumerate() {
+        let head_start = head * head_dim;
+        let q_h = queries.column_block(head_start, head_dim);
+        let v_h = values.column_block(head_start, head_dim);
+        let mut out_h = out.column_block(head_start, head_dim);
+        for q_start in (0..full_tiles_end).step_by(ROWS) {
+            attend_tile_scores_outer_packed_k::<ROWS, N_VECS>(
+                q_h, k_panels, v_h, &mut out_h, q_start, n_past, scale, scratch,
+            );
+        }
+        for q_start in full_tiles_end..n_new {
+            attend_tile_scores_outer_packed_k::<1, N_VECS>(
+                q_h, k_panels, v_h, &mut out_h, q_start, n_past, scale, scratch,
+            );
+        }
+    }
+}
+
+/// Attends one query tile, scoring every cached key, future ones included, with outer-product blocks over packed keys.
+#[allow(clippy::too_many_arguments)]
+fn attend_tile_scores_outer_packed_k<const ROWS: usize, const N_VECS: usize>(
+    q_h: TensorView,
+    k_panels: &PackedStripPanels<N_VECS>,
+    v_h: TensorView,
+    out_h: &mut TensorViewMut,
+    q_start: usize,
+    n_past: usize,
+    scale: f32,
+    scratch: &mut [f32],
+) {
+    let n_kv = v_h.rows();
+    let q_tile = q_h.row_block(q_start, ROWS);
+    let scores_shape = Shape::new(ROWS, n_kv);
+    let scores = &mut scratch[..scores_shape.len()];
+    poison(scores);
+    let scores_out = TensorViewMut::contiguous(scores, scores_shape);
+    matmul_outer_product_tiled_2d::<ROWS, N_VECS>(q_tile, k_panels, scores_out);
+    softmax_scores_then_accumulate_values::<ROWS>(scores, n_kv, v_h, out_h, q_start, n_past, scale);
+}
+
+/// Asserts the causal attention shapes across queries, values and output.
+fn assert_attention_shapes(
+    queries: TensorView,
+    values: TensorView,
+    out: &TensorViewMut,
+    n_head: usize,
+) {
+    let n_new = queries.rows();
+    let n_embd = queries.cols();
+    let n_kv = values.rows();
+    let is_head_aligned = n_embd.is_multiple_of(n_head);
+    assert!(
+        is_head_aligned,
+        "attention: width {n_embd} must divide evenly into {n_head} heads"
+    );
+    let has_cached_prefix = n_kv >= n_new;
+    assert!(
+        has_cached_prefix,
+        "attention: cached rows {n_kv} must cover queries rows {n_new}"
+    );
+    let values_shape = values.shape();
+    let out_shape = out.shape();
+    let want_kv_shape = Shape::new(n_kv, n_embd);
+    let want_out_shape = Shape::new(n_new, n_embd);
+    assert_eq!(
+        values_shape, want_kv_shape,
+        "attention: values must be {want_kv_shape}, got {values_shape}"
+    );
+    assert_eq!(
+        out_shape, want_out_shape,
+        "attention: out must be {want_out_shape}, got {out_shape}"
+    );
+}
+
+/// Asserts row-major keys share the values' `[n_kv, n_embd]` shape.
+fn assert_keys_match_values(keys: TensorView, values: TensorView) {
+    let keys_shape = keys.shape();
+    let values_shape = values.shape();
+    assert_eq!(
+        keys_shape, values_shape,
+        "attention: keys must be {values_shape}, got {keys_shape}"
+    );
+}
+
+/// Turns one query tile's raw scores into causal softmax probabilities in place, then accumulates `probs @ V` into the tile's output rows.
+#[inline(always)]
+fn softmax_scores_then_accumulate_values<const ROWS: usize>(
+    scores: &mut [f32],
+    scores_width: usize,
+    v_h: TensorView,
+    out_h: &mut TensorViewMut,
+    q_start: usize,
+    n_past: usize,
+    scale: f32,
+) {
+    let n_kv = v_h.rows();
     let first_bound = n_past + q_start + 1;
     let shared_bound = first_bound.min(n_kv);
     let tile_end = n_past + q_start + ROWS;
     let max_bound = tile_end.min(n_kv);
-    let q_rows: [&[f32]; ROWS] = std::array::from_fn(|r| q_h.row(q_start + r));
-    let scores = &mut scratch[..ROWS * max_bound];
-    poison(scores);
-
-    compute_tile_scores::<ROWS>(&q_rows, k_h, max_bound, scores);
 
     for r in 0..ROWS {
         let causal_end = n_past + q_start + r + 1;
         let row_bound = causal_end.min(n_kv);
-        let row_offset = r * max_bound;
+        let row_offset = r * scores_width;
         let row_scores = &mut scores[row_offset..row_offset + row_bound];
         softmax_row_in_place(row_scores, scale);
     }
 
-    let shared_probs: [&[f32]; ROWS] =
-        std::array::from_fn(|r| &scores[r * max_bound..r * max_bound + shared_bound]);
+    let shared_probs: [&[f32]; ROWS] = std::array::from_fn(|r| {
+        let row_offset = r * scores_width;
+        &scores[row_offset..row_offset + shared_bound]
+    });
     accumulate_value_strips::<ROWS>(&shared_probs, v_h, out_h, q_start, shared_bound);
 
     for j in shared_bound..max_bound {
@@ -160,7 +334,7 @@ fn attend_query_tile<const ROWS: usize>(
             let row_bound = causal_end.min(n_kv);
             let is_visible = j < row_bound;
             if is_visible {
-                let weight = scores[r * max_bound + j];
+                let weight = scores[r * scores_width + j];
                 let out_row = out_h.row_mut(q_start + r);
                 let out_iter = out_row.iter_mut();
                 for (slot, &v_val) in out_iter.zip(v_row) {
@@ -169,94 +343,6 @@ fn attend_query_tile<const ROWS: usize>(
             }
         }
     }
-}
-
-/// Fills `scores` with `Q_tile @ K[..max_bound]^T` in `ROWS x 4` register tiles.
-#[inline(always)]
-fn compute_tile_scores<const ROWS: usize>(
-    q_rows: &[&[f32]; ROWS],
-    k_h: TensorView,
-    max_bound: usize,
-    scores: &mut [f32],
-) {
-    let key_groups = max_bound / KEY_GROUP;
-    let n_tiled = key_groups * KEY_GROUP;
-    for group_index in 0..key_groups {
-        let t_base = group_index * KEY_GROUP;
-        let k_rows: [&[f32]; KEY_GROUP] = std::array::from_fn(|c| k_h.row(t_base + c));
-        let block_scores = dot_tile::<ROWS, KEY_GROUP>(q_rows, &k_rows);
-        let block_iter = block_scores.iter();
-        for (r, row_scores) in block_iter.enumerate() {
-            let dst_base = r * max_bound + t_base;
-            scores[dst_base..dst_base + KEY_GROUP].copy_from_slice(row_scores);
-        }
-    }
-    for t in n_tiled..max_bound {
-        let k_row = [k_h.row(t)];
-        let col_scores = dot_tile::<ROWS, 1>(q_rows, &k_row);
-        for r in 0..ROWS {
-            scores[r * max_bound + t] = col_scores[r][0];
-        }
-    }
-}
-
-/// Computes an `M x N` tile of dot products with one 4-lane accumulator per cell.
-#[inline(always)]
-fn dot_tile<const M: usize, const N: usize>(
-    q_rows: &[&[f32]; M],
-    k_rows: &[&[f32]; N],
-) -> [[f32; N]; M] {
-    let dim = q_rows[0].len();
-    for q_row in q_rows {
-        let q_len = q_row.len();
-        assert_eq!(q_len, dim);
-    }
-    for k_row in k_rows {
-        let k_len = k_row.len();
-        assert_eq!(k_len, dim);
-    }
-
-    let n_chunks = dim / FLOATS_IN_VECTOR;
-    let tail_start = n_chunks * FLOATS_IN_VECTOR;
-    let q_chunks: [&[[f32; FLOATS_IN_VECTOR]]; M] = std::array::from_fn(|r| {
-        let (chunks, _q_tail) = q_rows[r].as_chunks::<FLOATS_IN_VECTOR>();
-        &chunks[..n_chunks]
-    });
-    let k_chunks: [&[[f32; FLOATS_IN_VECTOR]]; N] = std::array::from_fn(|c| {
-        let (chunks, _k_tail) = k_rows[c].as_chunks::<FLOATS_IN_VECTOR>();
-        &chunks[..n_chunks]
-    });
-
-    let mut acc = [[[0.0f32; FLOATS_IN_VECTOR]; N]; M];
-    for chunk_index in 0..n_chunks {
-        let q_vecs: [[f32; FLOATS_IN_VECTOR]; M] =
-            std::array::from_fn(|r| q_chunks[r][chunk_index]);
-        let k_vecs: [[f32; FLOATS_IN_VECTOR]; N] =
-            std::array::from_fn(|c| k_chunks[c][chunk_index]);
-        for r in 0..M {
-            for c in 0..N {
-                for lane in 0..FLOATS_IN_VECTOR {
-                    acc[r][c][lane] = q_vecs[r][lane].mul_add(k_vecs[c][lane], acc[r][c][lane]);
-                }
-            }
-        }
-    }
-
-    let mut sums = [[0.0f32; N]; M];
-    for r in 0..M {
-        let q_tail = &q_rows[r][tail_start..];
-        for c in 0..N {
-            let k_tail = &k_rows[c][tail_start..];
-            let mut tail_total = 0.0f32;
-            let q_tail_iter = q_tail.iter();
-            for (&q_val, &k_val) in q_tail_iter.zip(k_tail) {
-                tail_total = q_val.mul_add(k_val, tail_total);
-            }
-            let lane_total = tree_sum_lanes(&acc[r][c]);
-            sums[r][c] = lane_total + tail_total;
-        }
-    }
-    sums
 }
 
 /// Normalizes one score row in place into `softmax(scores * scale)` probabilities.
