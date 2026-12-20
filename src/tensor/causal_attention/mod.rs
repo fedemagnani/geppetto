@@ -1,10 +1,15 @@
 //! Defines the [`Attention`] seam for causal multi-head attention and its implementations.
 
-mod composed;
+mod fused;
 mod matmul_nn_causal;
+mod matmul_nt;
 mod softmax;
 
-pub use composed::AttentionComposed;
+#[cfg(test)]
+mod tests;
+
+pub use fused::AttentionFused;
+pub use matmul_nt::{AttentionMatMulNt, AttentionNaive};
 
 use crate::tensor::{TensorView, TensorViewMut};
 

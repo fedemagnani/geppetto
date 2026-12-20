@@ -20,12 +20,14 @@ pub struct TensorViewMut<'a> {
 
 impl<'a> TensorView<'a> {
     /// Mounts a contiguous view: rows packed back to back.
+    #[inline]
     pub fn contiguous(data: &'a [f32], shape: Shape) -> TensorView<'a> {
         let row_stride = shape.cols();
         TensorView::strided(data, shape, row_stride)
     }
 
     /// Mounts a strided view over a column block of a wider buffer.
+    #[inline]
     pub fn strided(data: &'a [f32], shape: Shape, row_stride: usize) -> TensorView<'a> {
         let len = data.len();
         assert_strided_view_fits(len, shape, row_stride);
@@ -37,6 +39,7 @@ impl<'a> TensorView<'a> {
     }
 
     /// Mounts the `cols`-wide column block starting at column `start`, sharing this view's stride.
+    #[inline]
     pub fn column_block(&self, start: usize, cols: usize) -> TensorView<'a> {
         let shape = Shape::new(self.rows(), cols);
         let block_range = column_block_range(self.shape, self.row_stride, start, shape);
@@ -45,20 +48,24 @@ impl<'a> TensorView<'a> {
     }
 
     /// Returns row `r` as a contiguous slice of `cols` elements.
+    #[inline]
     pub fn row(&self, r: usize) -> &'a [f32] {
         let start = r * self.row_stride;
         let end = start + self.shape.cols();
         &self.data[start..end]
     }
 
+    #[inline]
     pub fn shape(&self) -> Shape {
         self.shape
     }
 
+    #[inline]
     pub fn rows(&self) -> usize {
         self.shape.rows()
     }
 
+    #[inline]
     pub fn cols(&self) -> usize {
         self.shape.cols()
     }
@@ -66,12 +73,14 @@ impl<'a> TensorView<'a> {
 
 impl<'a> TensorViewMut<'a> {
     /// Mounts a contiguous view: rows packed back to back.
+    #[inline]
     pub fn contiguous(data: &'a mut [f32], shape: Shape) -> TensorViewMut<'a> {
         let row_stride = shape.cols();
         TensorViewMut::strided(data, shape, row_stride)
     }
 
     /// Mounts a strided view over a column block of a wider buffer.
+    #[inline]
     pub fn strided(data: &'a mut [f32], shape: Shape, row_stride: usize) -> TensorViewMut<'a> {
         let len = data.len();
         assert_strided_view_fits(len, shape, row_stride);
@@ -83,12 +92,14 @@ impl<'a> TensorViewMut<'a> {
     }
 
     /// Returns row `r` as a contiguous slice of `cols` elements.
+    #[inline]
     pub fn row(&self, r: usize) -> &[f32] {
         let start = r * self.row_stride;
         let end = start + self.shape.cols();
         &self.data[start..end]
     }
 
+    #[inline]
     pub fn row_mut(&mut self, r: usize) -> &mut [f32] {
         let start = r * self.row_stride;
         let end = start + self.shape.cols();
@@ -96,6 +107,7 @@ impl<'a> TensorViewMut<'a> {
     }
 
     /// Mounts the `cols`-wide column block starting at column `start` for writing, sharing this view's stride.
+    #[inline]
     pub fn column_block(&mut self, start: usize, cols: usize) -> TensorViewMut<'_> {
         let shape = Shape::new(self.rows(), cols);
         let block_range = column_block_range(self.shape, self.row_stride, start, shape);
@@ -104,6 +116,7 @@ impl<'a> TensorViewMut<'a> {
     }
 
     /// Reborrows a shorter-lived exclusive view, so the original survives being passed by value.
+    #[inline]
     pub fn reborrow(&mut self) -> TensorViewMut<'_> {
         TensorViewMut {
             data: self.data,
@@ -112,14 +125,17 @@ impl<'a> TensorViewMut<'a> {
         }
     }
 
+    #[inline]
     pub fn shape(&self) -> Shape {
         self.shape
     }
 
+    #[inline]
     pub fn rows(&self) -> usize {
         self.shape.rows()
     }
 
+    #[inline]
     pub fn cols(&self) -> usize {
         self.shape.cols()
     }
