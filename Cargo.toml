@@ -33,7 +33,7 @@ harness = false
 required-features = ["test-utils"]
 
 [[bench]]
-name = "dot"
+name = "inner_product"
 harness = false
 required-features = ["test-utils"]
 

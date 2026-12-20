@@ -1,4 +1,4 @@
-//! Defines the [`MulAdd`] lane arithmetic the chunked dots and tiled kernels are generic over.
+//! Defines the [`MulAdd`] lane arithmetic the chunked inner products and tiled kernels are generic over.
 
 /// Folds a product into a lane's running total, `x * y + acc`, in [`f32::mul_add`] argument order.
 pub trait MulAdd {

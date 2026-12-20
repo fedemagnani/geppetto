@@ -1,39 +1,40 @@
-//! Provides the dot-based `matmul_nt` kernel family: one output element per [`DotProduct`] of two contiguous rows.
+//! Provides the inner-product `matmul_nt` kernel family: one output element per [`InnerProduct`] of two contiguous rows.
+// TODO: temporary until matmul_nt is removed in step 2.
 
 use std::marker::PhantomData;
 
 use super::assert_matmul_nt_shapes;
-use crate::tensor::dot::{
-    DEFAULT_LANES, DotAutoVecFma, DotAutoVecUnfused, DotProduct, DotProductNaive,
+use crate::tensor::inner_product::{
+    DEFAULT_LANES, InnerAutoVecFma, InnerAutoVecUnfused, InnerNaive, InnerProduct,
 };
 use crate::tensor::{MatMulNt, TensorView, TensorViewMut};
 
-/// Lifts a [`DotProduct`] `D` into a matmul_nt kernel: `out[i, j] = D::dot(a row i, b row j)`.
+/// Lifts an [`InnerProduct`] `I` into a matmul_nt kernel: `out[i, j] = I::eval(a row i, b row j)`.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct MatMulNtDot<D> {
-    _dot: PhantomData<D>,
+pub struct MatMulNtDot<I> {
+    _inner: PhantomData<I>,
 }
 
 /// Aliases the naive baseline kernel every research kernel benchmarks against.
-pub type MatMulNtNaive = MatMulNtDot<DotProductNaive>;
+pub type MatMulNtNaive = MatMulNtDot<InnerNaive>;
 
-/// Aliases the autovec dot kernel with unfused lanes.
+/// Aliases the autovec inner-product kernel with unfused lanes.
 pub type MatMulNtAutoVecUnfused<const TOT_LANES: usize = DEFAULT_LANES> =
-    MatMulNtDot<DotAutoVecUnfused<TOT_LANES>>;
+    MatMulNtDot<InnerAutoVecUnfused<TOT_LANES>>;
 
-/// Aliases the autovec dot kernel with fused lanes.
+/// Aliases the autovec inner-product kernel with fused lanes.
 pub type MatMulNtAutoVecFma<const TOT_LANES: usize = DEFAULT_LANES> =
-    MatMulNtDot<DotAutoVecFma<TOT_LANES>>;
+    MatMulNtDot<InnerAutoVecFma<TOT_LANES>>;
 
-impl<D: DotProduct> MatMulNt for MatMulNtDot<D> {
+impl<I: InnerProduct> MatMulNt for MatMulNtDot<I> {
     fn matmul_nt(a: TensorView, b: TensorView, out: TensorViewMut) {
-        matmul_nt_dot::<D>(a, b, out);
+        matmul_nt_dot::<I>(a, b, out);
     }
 }
 
-/// Computes matmul_nt with one `D::dot` per output element.
+/// Computes matmul_nt with one `I::eval` per output element.
 #[hotpath::measure]
-fn matmul_nt_dot<D: DotProduct>(a: TensorView, b: TensorView, mut out: TensorViewMut) {
+fn matmul_nt_dot<I: InnerProduct>(a: TensorView, b: TensorView, mut out: TensorViewMut) {
     let (a_shape, b_shape, out_shape) = (a.shape(), b.shape(), out.shape());
     assert_matmul_nt_shapes(a_shape, b_shape, out_shape);
     let m = a.rows();
@@ -43,7 +44,7 @@ fn matmul_nt_dot<D: DotProduct>(a: TensorView, b: TensorView, mut out: TensorVie
         let out_row = out.row_mut(i);
         for (j, slot) in out_row.iter_mut().enumerate() {
             let b_row = b.row(j);
-            *slot = D::dot(a_row, b_row);
+            *slot = I::eval(a_row, b_row);
         }
     }
 }

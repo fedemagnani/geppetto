@@ -2,12 +2,12 @@
 
 mod add;
 pub mod causal_attention;
-pub mod dot;
 mod dtype;
 mod error;
 mod exp;
 pub mod ffn;
 mod get_rows;
+pub mod inner_product;
 pub mod linear;
 pub mod matmul_nt;
 mod norm;

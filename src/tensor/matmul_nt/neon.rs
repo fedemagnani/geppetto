@@ -2,10 +2,10 @@
 
 use std::arch::aarch64::{float32x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
 
+// TODO: temporary until matmul_nt is removed in step 2.
 use super::assert_matmul_nt_shapes;
 use crate::tensor::FLOATS_IN_VECTOR;
-use crate::tensor::dot::Fma;
-use crate::tensor::dot::{DotProduct, DotProductAutoVec};
+use crate::tensor::inner_product::{Fma, InnerAutoVec, InnerProduct};
 use crate::tensor::{MatMulNt, TensorView, TensorViewMut};
 
 /// Computes matmul_nt NEON-tiled: `ROWS` weight rows x `VECS` fused accumulator vectors per tile, `(ROWS + 1) * VECS <= 32`.
@@ -42,7 +42,7 @@ fn matmul_nt_neon<const ROWS: usize, const VECS: usize>(
         let tail = out_row[n_tiled..].iter_mut();
         for (j, slot) in tail.enumerate() {
             let b_row = b.row(n_tiled + j);
-            *slot = DotProductAutoVec::<Fma>::dot(a_row, b_row);
+            *slot = InnerAutoVec::<Fma>::eval(a_row, b_row);
         }
     }
 }

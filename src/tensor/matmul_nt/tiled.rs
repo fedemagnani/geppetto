@@ -2,9 +2,9 @@
 
 use std::marker::PhantomData;
 
+// TODO: temporary until matmul_nt is removed in step 2.
 use super::assert_matmul_nt_shapes;
-use crate::tensor::dot::{DotProduct, DotProductAutoVec};
-use crate::tensor::dot::{Fma, MulAdd, Unfused};
+use crate::tensor::inner_product::{Fma, InnerAutoVec, InnerProduct, MulAdd, Unfused};
 use crate::tensor::{MatMulNt, TensorView, TensorViewMut};
 
 /// Computes matmul_nt register-tiled: `ROWS` weight rows per loaded `a` chunk, `TOT_LANES` accumulators per row.
@@ -53,7 +53,7 @@ fn matmul_nt_tiled<A: MulAdd, const ROWS: usize, const TOT_LANES: usize>(
         let tail = out_row[n_tiled..].iter_mut();
         for (j, slot) in tail.enumerate() {
             let b_row = b.row(n_tiled + j);
-            *slot = DotProductAutoVec::<A>::dot(a_row, b_row);
+            *slot = InnerAutoVec::<A>::eval(a_row, b_row);
         }
     }
 }

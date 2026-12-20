@@ -3,8 +3,8 @@
 use super::Attention;
 use crate::arena::poison;
 use crate::tensor::FLOATS_IN_VECTOR;
-use crate::tensor::dot::tree_sum_lanes;
 use crate::tensor::exp::exp_f32;
+use crate::tensor::inner_product::tree_sum_lanes;
 use crate::tensor::{Shape, TensorView, TensorViewMut};
 
 /// Counts key rows grouped per inner register tile.
