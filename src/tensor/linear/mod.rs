@@ -2,6 +2,8 @@
 
 mod inner;
 mod inner_tiled_1d;
+mod inner_tiled_2d;
+mod outer_tiled_2d;
 mod packed;
 
 #[cfg(test)]
@@ -9,6 +11,8 @@ mod tests;
 
 pub use inner::{LinearInner, LinearInnerAutoVecFma, LinearInnerAutoVecUnfused, LinearNaive};
 pub use inner_tiled_1d::{LinearInnerTiled1d, LinearInnerTiled1dFma, LinearInnerTiled1dUnfused};
+pub use inner_tiled_2d::LinearInnerTiled2d;
+pub use outer_tiled_2d::LinearOuterTiled2d;
 pub use packed::LinearPackedNeon;
 
 use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};

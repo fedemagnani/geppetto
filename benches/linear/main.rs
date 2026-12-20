@@ -9,7 +9,8 @@ use std::time::Duration;
 use geppetto::bench::SampleBudget;
 use geppetto::tensor::linear::{
     Linear, LinearInnerAutoVecFma, LinearInnerAutoVecUnfused, LinearInnerTiled1dFma,
-    LinearInnerTiled1dUnfused, LinearNaive, LinearPackedNeon,
+    LinearInnerTiled1dUnfused, LinearInnerTiled2d, LinearNaive, LinearOuterTiled2d,
+    LinearPackedNeon,
 };
 
 use crate::common::{Collector, progress_bar, short_type_name};
@@ -50,6 +51,13 @@ fn main() {
     run_bench::<LinearInnerTiled1dFma<4, 16>>(&mut collector, &SHAPES);
     run_bench::<LinearInnerTiled1dFma<8, 4>>(&mut collector, &SHAPES);
     run_bench::<LinearInnerTiled1dFma<8, 8>>(&mut collector, &SHAPES);
+
+    run_bench::<LinearInnerTiled2d<2, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearInnerTiled2d<4, 4>>(&mut collector, &SHAPES);
+
+    run_bench::<LinearOuterTiled2d<4, 2>>(&mut collector, &SHAPES);
+    run_bench::<LinearOuterTiled2d<4, 4>>(&mut collector, &SHAPES);
+    run_bench::<LinearOuterTiled2d<6, 4>>(&mut collector, &SHAPES);
 
     // TODO: temporary until LinearOuterTiled2d replaces LinearPackedNeon in step 4.
     run_bench::<LinearPackedNeon<2, 4>>(&mut collector, &SHAPES);
