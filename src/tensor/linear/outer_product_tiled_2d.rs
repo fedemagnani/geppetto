@@ -36,37 +36,44 @@ impl<const N_TILE: usize, const N_VECS: usize> Linear
     }
 
     #[hotpath::measure]
-    fn eval(&self, input: TensorView, mut out: TensorViewMut, _scratch: &mut [f32]) {
-        let (input_shape, weight_shape, out_shape) =
-            (input.shape(), self.panels.shape(), out.shape());
-        assert_linear_shapes(input_shape, weight_shape, out_shape);
+    fn eval(&self, input: TensorView, out: TensorViewMut, _scratch: &mut [f32]) {
+        matmul_outer_product_tiled_2d::<N_TILE, N_VECS>(input, &self.panels, out);
+    }
+}
 
-        let n = input.rows();
-        let k = self.panels.k;
-        let strip_width = PackedStripPanels::<N_VECS>::STRIP_WIDTH;
-        // n_tiled = floor(n / N_TILE) * N_TILE
-        let n_tiled = n / N_TILE * N_TILE;
+/// Computes `out = input @ W^T + b` in `N_TILE x 4*N_VECS` blocks of rank-1 outer products, `W` and `b` read from `panels`.
+pub fn matmul_outer_product_tiled_2d<const N_TILE: usize, const N_VECS: usize>(
+    input: TensorView,
+    panels: &PackedStripPanels<N_VECS>,
+    mut out: TensorViewMut,
+) {
+    let (input_shape, weight_shape, out_shape) = (input.shape(), panels.shape(), out.shape());
+    assert_linear_shapes(input_shape, weight_shape, out_shape);
 
-        for (panel_index, (panel_slices, bias_panel)) in self.panels.iter().enumerate() {
-            let col_start = panel_index * strip_width;
-            let valid_cols = strip_width.min(k - col_start);
+    let n = input.rows();
+    let k = panels.k;
+    let strip_width = PackedStripPanels::<N_VECS>::STRIP_WIDTH;
+    // n_tiled = floor(n / N_TILE) * N_TILE
+    let n_tiled = n / N_TILE * N_TILE;
 
-            for i in (0..n_tiled).step_by(N_TILE) {
-                let input_rows: [&[f32]; N_TILE] = std::array::from_fn(|r| input.row(i + r));
-                let tile_out =
-                    outer_tile_rows::<N_TILE, N_VECS>(&input_rows, panel_slices, bias_panel);
-                for (r, row_vecs) in tile_out.iter().enumerate() {
-                    let out_row = out.row_mut(i + r);
-                    write_strip_cols(&mut out_row[col_start..col_start + valid_cols], row_vecs);
-                }
+    for (panel_index, (panel_slices, bias_panel)) in panels.iter().enumerate() {
+        let col_start = panel_index * strip_width;
+        let valid_cols = strip_width.min(k - col_start);
+
+        for i in (0..n_tiled).step_by(N_TILE) {
+            let input_rows: [&[f32]; N_TILE] = std::array::from_fn(|r| input.row(i + r));
+            let tile_out = outer_tile_rows::<N_TILE, N_VECS>(&input_rows, panel_slices, bias_panel);
+            for (r, row_vecs) in tile_out.iter().enumerate() {
+                let out_row = out.row_mut(i + r);
+                write_strip_cols(&mut out_row[col_start..col_start + valid_cols], row_vecs);
             }
+        }
 
-            for i in n_tiled..n {
-                let input_row = input.row(i);
-                let row_vecs = outer_tile_single::<N_VECS>(input_row, panel_slices, bias_panel);
-                let out_row = out.row_mut(i);
-                write_strip_cols(&mut out_row[col_start..col_start + valid_cols], &row_vecs);
-            }
+        for i in n_tiled..n {
+            let input_row = input.row(i);
+            let row_vecs = outer_tile_single::<N_VECS>(input_row, panel_slices, bias_panel);
+            let out_row = out.row_mut(i);
+            write_strip_cols(&mut out_row[col_start..col_start + valid_cols], &row_vecs);
         }
     }
 }
@@ -183,7 +190,7 @@ fn write_strip_cols<const N_VECS: usize>(
 }
 
 /// Owns the packed `m`-major weight-and-bias strip panels, hides output-column zero-padding, exposes sequential panel iterators.
-struct PackedStripPanels<const N_VECS: usize> {
+pub struct PackedStripPanels<const N_VECS: usize> {
     weights: Arena,
     biases: Vec<[[f32; FLOATS_IN_VECTOR]; N_VECS]>,
     k: usize,
@@ -195,7 +202,7 @@ impl<const N_VECS: usize> PackedStripPanels<N_VECS> {
     const STRIP_WIDTH: usize = N_VECS * FLOATS_IN_VECTOR;
 
     /// Transposes a `[k, m]` weight into `ceil(k / STRIP_WIDTH)` panels of `[m, STRIP_WIDTH]` alongside padded bias strips.
-    fn pack(weight: WeightTensor, bias: Option<WeightTensor>) -> PackedStripPanels<N_VECS> {
+    pub fn pack(weight: WeightTensor, bias: Option<WeightTensor>) -> PackedStripPanels<N_VECS> {
         let view = weight.view();
         let (k, m) = (view.rows(), view.cols());
         let strip_width = Self::STRIP_WIDTH;

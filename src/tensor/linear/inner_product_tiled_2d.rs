@@ -37,47 +37,56 @@ impl<const N_TILE: usize, const K_TILE: usize> Linear
     #[hotpath::measure]
     fn eval(&self, input: TensorView, mut out: TensorViewMut, _scratch: &mut [f32]) {
         let weight = self.weight.view();
-        let (input_shape, weight_shape, out_shape) = (input.shape(), weight.shape(), out.shape());
-        assert_linear_shapes(input_shape, weight_shape, out_shape);
-        let (n, k) = (input.rows(), weight.rows());
-
-        // n_tiled = floor(n / N_TILE) * N_TILE; k_tiled = floor(k / K_TILE) * K_TILE
-        let n_tiled = n / N_TILE * N_TILE;
-        let k_tiled = k / K_TILE * K_TILE;
-
-        for j in (0..k_tiled).step_by(K_TILE) {
-            let weight_rows: [&[f32]; K_TILE] = std::array::from_fn(|c| weight.row(j + c));
-            for i in (0..n_tiled).step_by(N_TILE) {
-                let input_rows: [&[f32]; N_TILE] = std::array::from_fn(|r| input.row(i + r));
-                let sums = inner_tile_2d::<N_TILE, K_TILE>(&input_rows, &weight_rows);
-                for (r, row_sums) in sums.iter().enumerate() {
-                    let out_row = out.row_mut(i + r);
-                    out_row[j..j + K_TILE].copy_from_slice(row_sums);
-                }
-            }
-            for i in n_tiled..n {
-                let input_row = [input.row(i)];
-                let sums = inner_tile_2d::<1, K_TILE>(&input_row, &weight_rows);
-                let out_row = out.row_mut(i);
-                out_row[j..j + K_TILE].copy_from_slice(&sums[0]);
-            }
-        }
-
-        let has_col_tail = k_tiled < k;
-        if has_col_tail {
-            for i in 0..n {
-                let input_row = input.row(i);
-                let out_row = out.row_mut(i);
-                let tail = out_row[k_tiled..].iter_mut();
-                for (offset, slot) in tail.enumerate() {
-                    let weight_row = weight.row(k_tiled + offset);
-                    *slot = InnerProductAutoVec::<DEFAULT_LANES>::eval(input_row, weight_row);
-                }
-            }
-        }
-
+        let product_out = out.reborrow();
+        matmul_inner_product_tiled_2d::<N_TILE, K_TILE>(input, weight, product_out);
         let given_bias = self.bias.as_ref();
         add_bias(out, given_bias);
+    }
+}
+
+/// Computes `out = input @ weight^T` in `N_TILE x K_TILE` tiles, each loaded register reused across a whole tile row or column.
+pub fn matmul_inner_product_tiled_2d<const N_TILE: usize, const K_TILE: usize>(
+    input: TensorView,
+    weight: TensorView,
+    mut out: TensorViewMut,
+) {
+    let (input_shape, weight_shape, out_shape) = (input.shape(), weight.shape(), out.shape());
+    assert_linear_shapes(input_shape, weight_shape, out_shape);
+    let (n, k) = (input.rows(), weight.rows());
+
+    // n_tiled = floor(n / N_TILE) * N_TILE; k_tiled = floor(k / K_TILE) * K_TILE
+    let n_tiled = n / N_TILE * N_TILE;
+    let k_tiled = k / K_TILE * K_TILE;
+
+    for j in (0..k_tiled).step_by(K_TILE) {
+        let weight_rows: [&[f32]; K_TILE] = std::array::from_fn(|c| weight.row(j + c));
+        for i in (0..n_tiled).step_by(N_TILE) {
+            let input_rows: [&[f32]; N_TILE] = std::array::from_fn(|r| input.row(i + r));
+            let sums = inner_tile_2d::<N_TILE, K_TILE>(&input_rows, &weight_rows);
+            for (r, row_sums) in sums.iter().enumerate() {
+                let out_row = out.row_mut(i + r);
+                out_row[j..j + K_TILE].copy_from_slice(row_sums);
+            }
+        }
+        for i in n_tiled..n {
+            let input_row = [input.row(i)];
+            let sums = inner_tile_2d::<1, K_TILE>(&input_row, &weight_rows);
+            let out_row = out.row_mut(i);
+            out_row[j..j + K_TILE].copy_from_slice(&sums[0]);
+        }
+    }
+
+    let has_col_tail = k_tiled < k;
+    if has_col_tail {
+        for i in 0..n {
+            let input_row = input.row(i);
+            let out_row = out.row_mut(i);
+            let tail = out_row[k_tiled..].iter_mut();
+            for (offset, slot) in tail.enumerate() {
+                let weight_row = weight.row(k_tiled + offset);
+                *slot = InnerProductAutoVec::<DEFAULT_LANES>::eval(input_row, weight_row);
+            }
+        }
     }
 }
 

@@ -41,19 +41,29 @@ impl<I: InnerProduct> Linear for LinearInnerProduct<I> {
     #[hotpath::measure]
     fn eval(&self, input: TensorView, mut out: TensorViewMut, _scratch: &mut [f32]) {
         let weight = self.weight.view();
-        let (input_shape, weight_shape, out_shape) = (input.shape(), weight.shape(), out.shape());
-        assert_linear_shapes(input_shape, weight_shape, out_shape);
-
-        let n = input.rows();
-        for i in 0..n {
-            let input_row = input.row(i);
-            let out_row = out.row_mut(i);
-            for (j, slot) in out_row.iter_mut().enumerate() {
-                let weight_row = weight.row(j);
-                *slot = I::eval(input_row, weight_row);
-            }
-        }
+        let product_out = out.reborrow();
+        matmul_inner_product::<I>(input, weight, product_out);
         let given_bias = self.bias.as_ref();
         add_bias(out, given_bias);
+    }
+}
+
+/// Computes `out = input @ weight^T` one cell at a time, each cell one `I` inner product of an input row and a weight row.
+pub fn matmul_inner_product<I: InnerProduct>(
+    input: TensorView,
+    weight: TensorView,
+    mut out: TensorViewMut,
+) {
+    let (input_shape, weight_shape, out_shape) = (input.shape(), weight.shape(), out.shape());
+    assert_linear_shapes(input_shape, weight_shape, out_shape);
+
+    let n = input.rows();
+    for i in 0..n {
+        let input_row = input.row(i);
+        let out_row = out.row_mut(i);
+        for (j, slot) in out_row.iter_mut().enumerate() {
+            let weight_row = weight.row(j);
+            *slot = I::eval(input_row, weight_row);
+        }
     }
 }

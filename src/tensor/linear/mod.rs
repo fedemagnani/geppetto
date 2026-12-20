@@ -8,10 +8,14 @@ mod outer_product_tiled_2d;
 #[cfg(test)]
 mod tests;
 
-pub use inner_product::{LinearInnerProduct, LinearInnerProductAutoVec, LinearInnerProductNaive};
-pub use inner_product_tiled_1d::LinearInnerProductTiled1d;
-pub use inner_product_tiled_2d::LinearInnerProductTiled2d;
-pub use outer_product_tiled_2d::LinearOuterProductTiled2d;
+pub use inner_product::{
+    LinearInnerProduct, LinearInnerProductAutoVec, LinearInnerProductNaive, matmul_inner_product,
+};
+pub use inner_product_tiled_1d::{LinearInnerProductTiled1d, matmul_inner_product_tiled_1d};
+pub use inner_product_tiled_2d::{LinearInnerProductTiled2d, matmul_inner_product_tiled_2d};
+pub use outer_product_tiled_2d::{
+    LinearOuterProductTiled2d, PackedStripPanels, matmul_outer_product_tiled_2d,
+};
 
 use crate::tensor::{Shape, TensorView, TensorViewMut, WeightTensor};
 

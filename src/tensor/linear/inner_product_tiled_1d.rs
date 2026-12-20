@@ -34,28 +34,38 @@ impl<const K_TILE: usize, const TOT_LANES: usize> Linear
     #[hotpath::measure]
     fn eval(&self, input: TensorView, mut out: TensorViewMut, _scratch: &mut [f32]) {
         let weight = self.weight.view();
-        let (input_shape, weight_shape, out_shape) = (input.shape(), weight.shape(), out.shape());
-        assert_linear_shapes(input_shape, weight_shape, out_shape);
-        let (n, k) = (input.rows(), weight.rows());
-
-        // k_tiled = floor(k / K_TILE) * K_TILE
-        let k_tiled = k / K_TILE * K_TILE;
-        for i in 0..n {
-            let input_row = input.row(i);
-            let out_row = out.row_mut(i);
-            for j in (0..k_tiled).step_by(K_TILE) {
-                let weight_rows: [&[f32]; K_TILE] = std::array::from_fn(|r| weight.row(j + r));
-                let sums = tile_1d::<K_TILE, TOT_LANES>(input_row, &weight_rows);
-                out_row[j..j + K_TILE].copy_from_slice(&sums);
-            }
-            let tail = out_row[k_tiled..].iter_mut();
-            for (j, slot) in tail.enumerate() {
-                let weight_row = weight.row(k_tiled + j);
-                *slot = InnerProductAutoVec::<TOT_LANES>::eval(input_row, weight_row);
-            }
-        }
+        let product_out = out.reborrow();
+        matmul_inner_product_tiled_1d::<K_TILE, TOT_LANES>(input, weight, product_out);
         let given_bias = self.bias.as_ref();
         add_bias(out, given_bias);
+    }
+}
+
+/// Computes `out = input @ weight^T` in `1 x K_TILE` tiles, each input chunk of `TOT_LANES` loaded once and reused across `K_TILE` weight rows.
+pub fn matmul_inner_product_tiled_1d<const K_TILE: usize, const TOT_LANES: usize>(
+    input: TensorView,
+    weight: TensorView,
+    mut out: TensorViewMut,
+) {
+    let (input_shape, weight_shape, out_shape) = (input.shape(), weight.shape(), out.shape());
+    assert_linear_shapes(input_shape, weight_shape, out_shape);
+    let (n, k) = (input.rows(), weight.rows());
+
+    // k_tiled = floor(k / K_TILE) * K_TILE
+    let k_tiled = k / K_TILE * K_TILE;
+    for i in 0..n {
+        let input_row = input.row(i);
+        let out_row = out.row_mut(i);
+        for j in (0..k_tiled).step_by(K_TILE) {
+            let weight_rows: [&[f32]; K_TILE] = std::array::from_fn(|r| weight.row(j + r));
+            let sums = tile_1d::<K_TILE, TOT_LANES>(input_row, &weight_rows);
+            out_row[j..j + K_TILE].copy_from_slice(&sums);
+        }
+        let tail = out_row[k_tiled..].iter_mut();
+        for (j, slot) in tail.enumerate() {
+            let weight_row = weight.row(k_tiled + j);
+            *slot = InnerProductAutoVec::<TOT_LANES>::eval(input_row, weight_row);
+        }
     }
 }
 
